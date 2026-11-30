@@ -11,9 +11,9 @@ never kill ScreenSender, update it only through its task, ask before reboots and
 |---|---|---|
 | `install-server.ps1` | the PC, elevated | OpenSSH server started with Windows, key logins only, PowerShell as the shell, firewall rule; adds (`-PublicKey`) and removes (`-RemoveKey`) client keys |
 | `setup-client.ps1` | the client, no admin | an SSH key, aliases in `~/.ssh/config`, notes for Claude in `~/.claude/CLAUDE.md`; `-Remove` forgets the PC |
-| `give-access.ps1` | the PC, elevated (`give-claude-access.bat` in the root elevates and starts it) | `install-server.ps1`, plus a key made on the PC; writes `claude-access-<PC>.json` with the private key, account, addresses and host keys |
+| `give-access.ps1` | the PC, elevated (`give-claude-access.bat` in the root elevates and starts it) | Tailscale installed, signed in and unattended (`-NoTailscale` skips it); `install-server.ps1`, plus a key for Claude, kept in `%ProgramData%\ssh\claude-access_ed25519` and reused on the next run while still authorized (`-NewKey` replaces it); writes `claude-access-<PC>.json` with the private key, account, addresses and host keys |
 | `import-access.ps1` | the client, no admin | reads that file: the key, the host keys in `known_hosts`, then `setup-client.ps1` with its routes |
-| `give-access.py` | a Linux PC (Raspberry Pi), as the login user with sudo (`give-claude-access.sh` in the root starts it) | the OpenSSH server on and started at boot, a key in that user's `authorized_keys`; the same file, with `"shell": "bash"` |
+| `give-access.py` | a Linux PC (Raspberry Pi), as the login user with sudo (`give-claude-access.sh` in the root starts it) | the same for Linux: Tailscale (`--no-tailscale`), the OpenSSH server on and started at boot, a key in that user's `authorized_keys`, kept in `~/.ssh/claude-access_ed25519` (`--new-key`); the same file, with `"shell": "bash"` |
 | `remote.ps1` | the client | runs code on the PC through the first route that works: PowerShell, or bash when the file said so (`# shell: bash` in the alias block of `~/.ssh/config`); no quote escaping, UTF-8 output, the remote exit code |
 
 ## Routes
@@ -34,13 +34,16 @@ both when the PC is to be left alone.
 
 Do this while the user is at the PC, in an elevated PowerShell in the install folder.
 
-1. **Tailscale** (recommended). Install it with `winget install Tailscale.Tailscale`, or with the
-   installer from https://pkgs.tailscale.com/stable/ (`tailscale-setup-latest.exe`) where winget is
-   missing. The user signs in. Then `tailscale up --unattended`, so it keeps running while nobody is
-   signed in to Windows. In the admin console (https://login.tailscale.com/admin/machines) the user
-   turns on "Disable key expiry" for this PC, or it drops out of the network after about six months.
-   Install Tailscale before running `deploy\install.ps1`, so ScreenSender's certificate includes the
-   Tailscale address (the server prints it at start).
+1. **Tailscale** (recommended). `give-claude-access.bat` does it as its last step, after SSH and the
+   file are done (closing the window there gives up Tailscale only): it installs the signed MSI from
+   pkgs.tailscale.com, runs `tailscale up --unattended --qr` (so it keeps running while nobody is
+   signed in to Windows), waits for the sign-in and adds the address to the file. The login link can be opened on any device, and
+   whoever logs in there owns the PC in Tailscale: the person at the PC may send the link to the user,
+   who logs in with their own account. By hand: `winget install Tailscale.Tailscale`, sign in,
+   `tailscale set --unattended`. In the admin console (https://login.tailscale.com/admin/machines) the
+   user turns on "Disable key expiry" for this PC, or it drops out of the network after about six
+   months. Install Tailscale before running `deploy\install.ps1`, so ScreenSender's certificate
+   includes the Tailscale address (the server prints it at start).
 2. **SSH server:** `powershell -ExecutionPolicy Bypass -File ssh\install-server.ps1 [-Port 22]`. It
    prints the user name to log in with, a LAN example and the host key. Act on its warnings.
 3. **Router** (for the public route): first find the public address and check that it takes
@@ -50,15 +53,15 @@ Do this while the user is at the PC, in an elevated PowerShell in the install fo
 
 ### A Linux PC (Raspberry Pi)
 
-1. **Tailscale** (recommended): `curl -fsSL https://tailscale.com/install.sh | sh`, then
-   `sudo tailscale up`; the user signs in with the link it prints, and turns off key expiry as above.
-   It runs as a system service, with or without a sign-in.
-2. **SSH server and key:** `bash give-claude-access.sh` in the repository, as the user ScreenSender
-   runs as (the desktop user, `pi` on older images). It leaves password logins as they are; before a
+1. **Tailscale, SSH server and key:** `bash give-claude-access.sh` in the repository, as the user
+   ScreenSender runs as (the desktop user, `pi` on older images). It installs Tailscale with
+   `https://tailscale.com/install.sh` and runs `sudo tailscale up --qr` (the sign-in works as for
+   Windows; turn off key expiry as above); tailscaled is a system service, with or without a
+   desktop sign-in. It leaves password logins as they are; before a
    port is forwarded from the internet, suggest
    `echo 'PasswordAuthentication no' | sudo tee /etc/ssh/sshd_config.d/10-keys-only.conf && sudo systemctl reload ssh`,
    once a key login has been seen to work: it is the user's call.
-3. **Router:** as for Windows.
+2. **Router:** as for Windows.
 
 ## From an access file
 
@@ -71,7 +74,8 @@ When the user gives you a `claude-access-<PC>.json` (from `give-claude-access.ba
 2. It ends by trying each alias. If none works, read the file's `lan` and `tailscale` entries: the
    client may be outside the PC's network, and Tailscale or port forwarding is then needed.
 3. Never print the private key, and tell the user to delete the file on both computers. If it may have
-   leaked, running the .bat again on the PC replaces the key (`install-server.ps1` keeps one key per name).
+   leaked, `give-claude-access.bat -NewKey` (`.sh --new-key`) on the PC replaces the key; a plain run
+   again keeps it and only writes the file anew (new addresses, Tailscale signed in since).
 
 ## Set up a client
 

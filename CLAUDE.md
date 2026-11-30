@@ -45,7 +45,8 @@ way in. If the server stops and does not come back, they lose the PC until someo
 Do this while the user is at the PC, in an elevated PowerShell. Over SSH from the user's laptop
 works as well (the shell there is elevated): the user runs `give-claude-access.bat` on the PC and
 gives you the file, you import it as in [ssh/CLAUDE.md](ssh/CLAUDE.md), and then do every step
-below through `ssh\remote.ps1`. Skip step 7 then: SSH is already set up.
+below through `ssh\remote.ps1`. Skip steps 5 and 7 then: the .bat has already set up Tailscale
+(unless run with `-NoTailscale`) and SSH.
 
 1. Check `python --version` (3.10 or newer) and `git --version`. If one is missing:
    `winget install Python.Python.3.12` or `winget install Git.Git`, then open a new shell.
@@ -213,7 +214,8 @@ same rules hold, translated:
 1. `sudo apt install git python3-venv`, then `git clone https://github.com/parhipov/ScreenSender.git ~/ScreenSender`.
 2. `cp config.example.json config.json`; the user sets the login and password, `"https": true` for
    the internet.
-3. Tailscale first if it is wanted (see [ssh/CLAUDE.md](ssh/CLAUDE.md)), so the certificate covers it.
+3. Tailscale first if it is wanted, so the certificate covers it: `bash give-claude-access.sh` sets it
+   up together with SSH for Claude (see [ssh/CLAUDE.md](ssh/CLAUDE.md)).
 4. `bash deploy/install.sh` as the desktop user. It installs the packages (grim, wtype, wl-clipboard,
    wlr-randr, xdotool, xclip), makes `.venv`, gives this user `/dev/uinput` (a udev rule), sets up the
    services and linger, allows the port in ufw if ufw is on, and must end with "The server is up".

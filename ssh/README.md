@@ -36,7 +36,16 @@ public route then still works. Each route is independent of the others.
 On the PC, put this repository anywhere and double-click `give-claude-access.bat` in its root.
 Windows asks for admin rights once. It sets up the SSH server, makes a key for Claude, and writes
 `claude-access-<PC name>.json` next to the .bat: the key, the Windows account, the PC's addresses
-(local network, Tailscale if it runs, public) and its host keys.
+(local network, Tailscale, public) and its host keys.
+
+The last step is [Tailscale](https://tailscale.com): the .bat installs it and waits while it is
+signed in, then adds its address to the file. Whoever does not want Tailscale just closes the window
+at that point: SSH and the file are ready without it. To sign Tailscale in, it shows a link and a QR code. They can be opened on any device: whoever logs
+in there decides whose Tailscale network the PC joins. So the person at the PC needs no account and
+no password of yours: they send you the link, you open it and log in with your account, and the
+.bat goes on by itself. Afterwards, in https://login.tailscale.com/admin/machines, choose "Disable
+key expiry" for the PC, or it drops out of Tailscale in about six months. To skip Tailscale, start
+the .bat from a command prompt as `give-claude-access.bat -NoTailscale`.
 
 Take that file to your computer privately (a USB stick, your own cloud folder), and give it to Claude
 Code there, or import it yourself:
@@ -46,24 +55,31 @@ powershell -ExecutionPolicy Bypass -File ssh\import-access.ps1 claude-access-HOM
 ```
 
 The PC is then `home-pc` (`home-pc-lan`, `home-pc-ts`) for ssh and Claude. Delete the file on both
-computers afterwards: whoever has it has administrator access to the PC. Running the .bat again makes
-a new key and the old one stops working.
+computers afterwards: whoever has it has administrator access to the PC.
 
-From outside the PC's network you need Tailscale on the PC (install it before running the .bat) or a
-port forwarded on the router: then add `-PublicPort <outside port>` to the import.
+Running the .bat again is safe, for example after the network changed: it writes the file anew
+with the same key (a copy stays on the PC, readable by administrators only). If the file may have
+leaked, run `give-claude-access.bat -NewKey`: the old key stops working.
+
+Without Tailscale, the way in from outside the PC's network is a port forwarded on the router: then
+add `-PublicPort <outside port>` to the import.
 
 ### A Raspberry Pi or another Linux PC
 
-On the Pi, as the user Claude should log in as (not root), in the repository folder:
+On the Pi, in a terminal, as the user Claude should log in as (not root):
 
 ```
-bash give-claude-access.sh
+sudo apt install -y git
+git clone https://github.com/parhipov/ScreenSender.git ~/ScreenSender
+bash ~/ScreenSender/give-claude-access.sh
 ```
 
 It asks for sudo, installs and starts the OpenSSH server (Raspberry Pi OS ships with it off), adds a
-key for Claude to that user's `~/.ssh/authorized_keys` and writes the same kind of file. Import it on
-your computer as above; `remote.ps1` then runs bash code there instead of PowerShell. It does not
-switch password logins off: do that yourself before you forward a port to the Pi from the internet.
+key for Claude to that user's `~/.ssh/authorized_keys` and writes the same kind of file; Tailscale
+comes last, as above (Ctrl+C there skips it). Import it on your
+computer as above; `remote.ps1` then runs bash code there instead of PowerShell. `--no-tailscale`
+and `--new-key` work as `-NoTailscale` and `-NewKey` above. It does not switch password logins off:
+do that yourself before you forward a port to the Pi from the internet.
 
 ## Set up step by step
 

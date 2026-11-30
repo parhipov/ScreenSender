@@ -2,12 +2,16 @@
 """Gives Claude Code on another computer SSH access to this Linux PC (Raspberry Pi OS and other
 Debian-like systems) in one step, and writes everything that computer needs into one file.
 Started by give-claude-access.sh in the repository root, as the user Claude is to log in as:
-    bash give-claude-access.sh [--port 22] [--out <file>]
+    bash give-claude-access.sh [--port 22] [--out <file>] [--no-tailscale] [--new-key]
 The Linux counterpart of give-access.ps1. It makes sure the OpenSSH server runs and starts at boot,
-makes a key for Claude and adds it to this user's ~/.ssh/authorized_keys (replacing an earlier key of
-the same name), and writes claude-access-<this PC>.json in the same format, with "shell": "bash".
-On the other computer, ssh\\import-access.ps1 reads that file. The file gives this user's access,
-sudo included: carry it over privately and delete it afterwards. Safe to run again.
+adds a key for Claude to this user's ~/.ssh/authorized_keys, and writes claude-access-<this PC>.json
+in the same format, with "shell": "bash". On the other computer, ssh\\import-access.ps1 reads that
+file. The last step installs Tailscale and signs it in (a link and a QR code to log in with), then
+adds its address to the file; Ctrl+C there gives up Tailscale only, and --no-tailscale skips it.
+The file gives this user's access, sudo included: carry it over privately and delete it afterwards.
+Safe to run again. The key stays the same while it is still authorized (a copy is kept in
+~/.ssh/claude-access_ed25519); --new-key makes a new one, and the old one stops working: do that
+when the file may have leaked.
 """
 
 import argparse
@@ -20,6 +24,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -64,6 +69,10 @@ def setup_server(port):
     return re.search(r"^passwordauthentication yes$", effective, re.M) is not None
 
 
+SSH_DIR = Path.home() / ".ssh"
+KEY_STORE = SSH_DIR / "claude-access_ed25519"
+
+
 def make_key(name):
     with tempfile.TemporaryDirectory() as tmp:
         key = Path(tmp) / "key"
@@ -71,13 +80,49 @@ def make_key(name):
         return key.read_text().strip() + "\n", Path(f"{key}.pub").read_text().strip()
 
 
+def authorized(public_key):
+    """Whether this key (by its base64 part) is in this user's authorized_keys."""
+    auth = SSH_DIR / "authorized_keys"
+    parts = (public_key or "").split()
+    if len(parts) < 2 or not auth.exists():
+        return False
+    return any(len(line.split()) > 1 and line.split()[1] == parts[1] for line in auth.read_text().splitlines())
+
+
+def earlier_key(out):
+    """The key given before, while it is still authorized: the kept copy, or a file from an earlier run."""
+    try:
+        public_key = Path(f"{KEY_STORE}.pub").read_text().strip()
+        if authorized(public_key):
+            return KEY_STORE.read_text(), public_key
+    except OSError:
+        pass
+    try:
+        earlier = json.loads(out.read_text(encoding="utf-8"))
+        if earlier.get("private_key") and authorized(earlier.get("public_key")):
+            return earlier["private_key"], earlier["public_key"].strip()
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def keep_key(private_key, public_key):
+    """A copy for the next run, readable by this user only: who can read it can log in as this user anyway."""
+    for path, text in ((KEY_STORE, private_key), (Path(f"{KEY_STORE}.pub"), public_key + "\n")):
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.chmod(path, 0o600)
+
+
 def authorize(public_key, name):
-    ssh_dir = Path.home() / ".ssh"
-    ssh_dir.mkdir(mode=0o700, exist_ok=True)
-    ssh_dir.chmod(0o700)
-    auth = ssh_dir / "authorized_keys"
+    SSH_DIR.mkdir(mode=0o700, exist_ok=True)
+    SSH_DIR.chmod(0o700)
+    auth = SSH_DIR / "authorized_keys"
+    key_b64 = public_key.split()[1]
     lines = auth.read_text().splitlines() if auth.exists() else []
-    kept = [line for line in lines if not line.rstrip().endswith(" " + name)]
+    kept = [line for line in lines
+            if not line.rstrip().endswith(" " + name) and not (len(line.split()) > 1 and line.split()[1] == key_b64)]
     auth.write_text("\n".join(kept + [public_key]) + "\n")
     auth.chmod(0o600)
 
@@ -124,6 +169,48 @@ def interfaces_and_lan():
     # A VPN that takes all traffic adds 0.0.0.0/1 and 128.0.0.0/1; the public address seen is then its exit.
     full_vpn = bool(ip_json("route", "show", "0.0.0.0/1"))
     return interfaces, lan, full_vpn
+
+
+def tailscale_state():
+    try:
+        return json.loads(run("tailscale", "status", "--json", check=False, timeout=10) or "{}").get("BackendState")
+    except (ValueError, OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def connect_tailscale():
+    """Installs Tailscale and signs it in; raises RuntimeError when that does not work out."""
+    if not shutil.which("tailscale"):
+        print("Installing Tailscale (https://tailscale.com/install.sh)...")
+        # Its own installer: adds Tailscale's apt repository, installs, starts tailscaled at boot.
+        if subprocess.run("curl -fsSL https://tailscale.com/install.sh | sh", shell=True).returncode:
+            raise RuntimeError("its installer failed")
+        if not shutil.which("tailscale"):
+            raise RuntimeError("it did not install")
+    state = None
+    for _ in range(60):  # tailscaled needs a moment after an install
+        state = tailscale_state()
+        if state and state != "NoState":
+            break
+        time.sleep(0.5)
+    if state == "Stopped":
+        # Signed in but turned off: no flags, so it starts with the settings it has.
+        subprocess.run(["sudo", "tailscale", "up"])
+    elif state != "Running":
+        print("\nSign this computer in to Tailscale. Open the link below (or scan the QR code) in any browser,")
+        print("on any device, and log in there with the Tailscale account this computer is to join; or send the")
+        print("link to the owner of that account and let them open it. This waits until it is done.")
+        try:
+            if subprocess.run(["sudo", "tailscale", "up", "--qr"]).returncode:
+                raise RuntimeError("tailscale up failed")
+        except KeyboardInterrupt:
+            raise RuntimeError("signing in was cancelled") from None
+    for _ in range(30):
+        state = tailscale_state()
+        if state == "Running":
+            return
+        time.sleep(0.5)
+    raise RuntimeError(f"it is {state}, not Running")
 
 
 def tailscale():
@@ -215,6 +302,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--port", type=int, default=22)
     p.add_argument("--out")
+    p.add_argument("--no-tailscale", action="store_true", help="do not install or sign in Tailscale")
+    p.add_argument("--new-key", action="store_true", help="a new key; the one given before stops working")
     a = p.parse_args()
     if os.geteuid() == 0:
         raise SystemExit("Run this as the user Claude is to log in as, not as root (it uses sudo itself).")
@@ -226,8 +315,15 @@ def main():
     print("Checking sudo (it may ask for this user's password)...")
     subprocess.run(["sudo", "-v"], check=True)
     passwords = setup_server(a.port)
-    private_key, public_key = make_key(key_name)
+    key = None if a.new_key else earlier_key(out)
+    if key:
+        private_key, public_key = key
+        print(f"Claude's key: the one already given ({public_key.split()[-1]}).")
+    else:
+        private_key, public_key = make_key(key_name)
+        print(f"Claude's key: a new one ({key_name}); a key given earlier under that name stops working.")
     authorize(public_key, key_name)
+    keep_key(private_key, public_key)
 
     interfaces, lan, full_vpn = interfaces_and_lan()
     ts = tailscale()
@@ -266,11 +362,26 @@ def main():
         "repo": str(REPO),
         "screensender_installed": unit.exists(),
     }
-    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # it holds the private key
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(access, f, indent=2)
-    os.chmod(out, 0o600)
+    def save():
+        fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # it holds the private key
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(access, f, indent=2)
+        os.chmod(out, 0o600)
 
+    def show_tailscale():
+        t = access["tailscale"]
+        if t and t["address"]:
+            print(f"Tailscale: {', '.join(t['addresses'])} {t['dns_name']}")
+            print('           In https://login.tailscale.com/admin/machines choose "Disable key expiry" for this')
+            print("           computer, or it drops out of Tailscale in about six months.")
+        elif a.no_tailscale:
+            print("Tailscale: skipped (--no-tailscale).")
+        else:
+            print("Tailscale: not signed in. For access from anywhere without router setup, run this again")
+            print("           and sign in when it asks.")
+
+    save()
+    tailscale_done = a.no_tailscale or bool(ts and ts["address"])
     print("\n==== Claude access is ready ====")
     print(f"File:     {out}")
     print(f"Account:  {user} on {computer}, SSH port {a.port}")
@@ -278,11 +389,8 @@ def main():
         addrs = [x for x in f["ipv4"] + f["ipv6"] if not x.startswith(("169.254.", "fe80:"))]
         if f["status"] == "Up" and addrs:
             print(f"Interface: {f['name']}: {', '.join(addrs)}")
-    if ts and ts["address"]:
-        print(f"Tailscale: {', '.join(ts['addresses'])} {ts['dns_name']}")
-    else:
-        print("Tailscale: not running here. For access from anywhere without router setup, install it")
-        print("           (curl -fsSL https://tailscale.com/install.sh | sh), sudo tailscale up, and run this again.")
+    if tailscale_done:
+        show_tailscale()
     if public_v4:
         print(f"Public IPv4: {public_v4}" + (" (the VPN's exit)" if full_vpn else ""))
     if public_v6:
@@ -299,6 +407,22 @@ def main():
         print("      make sure every account here has a strong password, or turn password logins off.")
     print("\nGive this file to Claude on the other computer, privately (not by e-mail or chat).")
     print("It gives this account's access to this PC, sudo included. Delete it here once it has been copied.")
+
+    # The last step: Tailscale. SSH and the file are done: stopping here (Ctrl+C) gives up Tailscale only.
+    if tailscale_done:
+        return
+    print("\n==== Last step: Tailscale, a way in from anywhere without router setup ====")
+    print("Not wanted? Press Ctrl+C (or close the window): SSH and the file above are ready without it.")
+    try:
+        connect_tailscale()
+        access["tailscale"] = tailscale()
+        save()
+        print(f"\nTailscale is on; its address is in {out} now.")
+    except RuntimeError as e:
+        print(f"Tailscale: {e}.")
+    except KeyboardInterrupt:
+        print("\nTailscale: skipped.")
+    show_tailscale()
 
 
 if __name__ == "__main__":
