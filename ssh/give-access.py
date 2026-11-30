@@ -181,17 +181,56 @@ def tailscale_state():
         return None
 
 
+def install_tailscale():
+    print("Installing Tailscale (https://tailscale.com/install.sh)...")
+    # Its own installer: adds Tailscale's apt repository, installs, starts tailscaled at boot.
+    if subprocess.run("curl -fsSL https://tailscale.com/install.sh | sh", shell=True).returncode == 0 \
+            and shutil.which("tailscale"):
+        return
+    # Some countries block tailscale.com itself but not its package repository: do what install.sh does.
+    release = dict(re.findall(r'^(\w+)="?([^"\n]*)"?$', Path("/etc/os-release").read_text(), re.M))
+    distro, codename = release.get("ID"), release.get("VERSION_CODENAME")
+    if distro not in ("debian", "raspbian", "ubuntu") or not codename:
+        raise RuntimeError("its installer failed")
+    base = f"https://pkgs.tailscale.com/stable/{distro}/{codename}"
+    print(f"That failed; trying Tailscale's package repository directly ({base})...")
+    script = (f"set -e; curl -fsSL {base}.noarmor.gpg -o /usr/share/keyrings/tailscale-archive-keyring.gpg; "
+              f"curl -fsSL {base}.tailscale-keyring.list -o /etc/apt/sources.list.d/tailscale.list; "
+              "chmod 644 /usr/share/keyrings/tailscale-archive-keyring.gpg /etc/apt/sources.list.d/tailscale.list; "
+              "apt-get update -qq; apt-get install -y -qq tailscale")
+    if subprocess.run(["sudo", "sh", "-c", script]).returncode or not shutil.which("tailscale"):
+        raise RuntimeError("it did not install")
+
+
+TAILSCALED_ENV = Path("/etc/default/tailscaled")
+NOISE_443 = "TS_FORCE_NOISE_443=true"
+
+
+def force_noise_443():
+    """Some ISPs freeze tailscaled's control connection over port 80: the sign-in goes through, but the
+    network map never arrives and it stays "Logged out". Inside TLS on 443 it passes. Set before
+    signing in only, as it restarts tailscaled."""
+    try:
+        if NOISE_443 in TAILSCALED_ENV.read_text():
+            return
+    except OSError:
+        return  # not the Debian package's layout: leave it alone
+    note = f"\n# Written by ScreenSender's ssh/give-access.py: the control connection over 443 only.\n{NOISE_443}\n"
+    try:
+        subprocess.run(["sudo", "tee", "-a", str(TAILSCALED_ENV)], input=note, text=True, capture_output=True, check=True)
+        subprocess.run(["sudo", "systemctl", "restart", "tailscaled"], capture_output=True, check=True)
+    except subprocess.CalledProcessError:
+        print(f"Could not add {NOISE_443} to {TAILSCALED_ENV}; going on without it.")
+
+
 def connect_tailscale():
     """Installs Tailscale and signs it in; raises RuntimeError when that does not work out."""
     if not shutil.which("tailscale"):
-        print("Installing Tailscale (https://tailscale.com/install.sh)...")
-        # Its own installer: adds Tailscale's apt repository, installs, starts tailscaled at boot.
-        if subprocess.run("curl -fsSL https://tailscale.com/install.sh | sh", shell=True).returncode:
-            raise RuntimeError("its installer failed")
-        if not shutil.which("tailscale"):
-            raise RuntimeError("it did not install")
+        install_tailscale()
+    if tailscale_state() != "Running":
+        force_noise_443()
     state = None
-    for _ in range(60):  # tailscaled needs a moment after an install
+    for _ in range(60):  # tailscaled needs a moment after an install or a restart
         state = tailscale_state()
         if state and state != "NoState":
             break

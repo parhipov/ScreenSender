@@ -85,6 +85,22 @@ function Connect-Tailscale {
         if (-not $status.BackendState) { Start-Sleep -Milliseconds 500 }
     }
     if (-not $status.BackendState) { throw 'its service does not answer' }
+    if ($status.BackendState -ne 'Running') {
+        # Some ISPs freeze the control connection over port 80: the sign-in goes through, but the
+        # network map never arrives and it stays "Logged out". Inside TLS on 443 it passes. Set
+        # before signing in only, as it restarts the service.
+        $envFile = Join-Path $env:ProgramData 'Tailscale\tailscaled-env.txt'
+        $knob = 'TS_FORCE_NOISE_443=true'
+        if (-not ((Test-Path $envFile) -and (Get-Content $envFile) -contains $knob)) {
+            Add-Content -Path $envFile -Value $knob -Encoding ASCII
+            Restart-Service Tailscale
+            $status = $null
+            for ($i = 0; $i -lt 60 -and -not $status.BackendState; $i++) {
+                $status = Get-TailscaleStatus $exe
+                if (-not $status.BackendState) { Start-Sleep -Milliseconds 500 }
+            }
+        }
+    }
     if ($status.BackendState -eq 'Stopped') {
         # Signed in but turned off: no flags, so it starts with the settings it has.
         & $exe up

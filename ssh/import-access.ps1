@@ -78,7 +78,9 @@ Write-Host "PC '$($access.computer)' ($($access.os)), account $($access.account)
 Write-Host "All its addresses (every interface, public IPv4/IPv6, router WAN): $key.json"
 if (-not $tsHost) { Write-Host 'No Tailscale route: the PC had no Tailscale running when the file was made.' }
 if ($access.tailscale.funnel) { Write-Host "ScreenSender for any browser (Tailscale Funnel): $($access.tailscale.funnel)" }
-if ($access.public_ip -and -not $PublicHost) {
+if ($access.public.behind_cgnat -and -not $PublicHost) {
+    Write-Host "The PC is behind the provider's CGNAT ($($access.public.router_wan_ipv4) on its router): no port forwarding can reach it; Tailscale can."
+} elseif ($access.public_ip -and -not $PublicHost) {
     Write-Host "Public address $($access.public_ip) is the router's: forward a port to the PC's port $port, then run this again with -PublicPort <that port>."
 }
 Write-Host "Delete $File now: it holds the key."

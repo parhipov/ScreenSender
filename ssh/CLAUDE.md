@@ -142,6 +142,14 @@ blocks in `~/.ssh/config` like the ones the script writes, and plain `ssh home '
 - **Permission denied (publickey):** the key is not on the PC yet (run the `-PublicKey` line), `-User`
   is wrong, or the client's private key is readable by others. `setup-client.ps1` fixes the key's
   permissions when run again.
+- **Tailscale where the ISP interferes** (seen in Russia, 2026-11): tailscale.com itself may be
+  blocked while pkgs.tailscale.com, login and controlplane work; `give-access.py` then installs from
+  pkgs.tailscale.com's apt repository directly. The sign-in may go through ("Login successful",
+  `machineAuthorized=true` in `journalctl -u tailscaled`) and yet the node stays "Logged out" with
+  "map response long-poll timed out": the ISP freezes the control connection over port 80. The fix is
+  `TS_FORCE_NOISE_443=true` in `/etc/default/tailscaled` (Windows: `%ProgramData%\Tailscale\tailscaled-env.txt`)
+  and a restart of tailscaled; both scripts set it before signing in. A restart before the first
+  network map arrives forgets the sign-in: sign in again.
 - **Connection timed out or refused:** that route is down. Check the firewall rule "ScreenSender SSH"
   and `Get-Service sshd` on the PC, the router's forwarding, or `tailscale status`.
 - **kex_exchange_identification: Connection closed by remote host:** something on the way accepts the
