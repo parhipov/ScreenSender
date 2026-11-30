@@ -1,12 +1,15 @@
 # Gives Claude Code on another computer SSH access to this PC in one step, and writes everything that
 # computer needs into one file. Started by give-claude-access.bat in the repository root, or run from
 # an elevated PowerShell:
-#     powershell -ExecutionPolicy Bypass -File ssh\give-access.ps1 [-Port 22] [-Out <file>] [-NoTailscale] [-NewKey]
+#     powershell -ExecutionPolicy Bypass -File ssh\give-access.ps1 [-Port 22] [-Out <file>] [-NoTailscale] [-NoFunnel] [-NewKey]
 # It sets up the SSH server (ssh\install-server.ps1), authorizes a key for Claude, and writes
 # claude-access-<this PC>.json: the private key, the account, the addresses (LAN, Tailscale, public),
-# the host keys. On the other computer, ssh\import-access.ps1 reads that file. The last step installs
-# Tailscale and signs it in (a link and a QR code to log in with), then adds its address to the file;
-# closing the window there gives up Tailscale only, and -NoTailscale skips it.
+# the host keys. On the other computer, ssh\import-access.ps1 reads that file. The last steps install
+# Tailscale and sign it in (a link and a QR code to log in with), then turn on Tailscale Funnel:
+# ScreenSender at a public https link (https://<this PC>.<tailnet>.ts.net/) that opens in any browser,
+# without Tailscale there and without port forwarding. Both go into the file. Closing the window there
+# gives up only those steps; -NoTailscale skips both, -NoFunnel only Funnel. Run it again after
+# changing ScreenSender's port or https, so Funnel follows.
 # The file gives administrator access to this PC: carry it over privately and delete it afterwards.
 # Safe to run again. The key stays the same while it is still authorized here (a copy is kept in
 # %ProgramData%\ssh, readable by administrators only); -NewKey makes a new one, and the old one
@@ -16,6 +19,7 @@ param(
     [int]$Port = 22,
     [string]$Out,
     [switch]$NoTailscale,
+    [switch]$NoFunnel,
     [switch]$NewKey
 )
 
@@ -112,9 +116,54 @@ function Get-TailscaleInfo {
         address = @($status.Self.TailscaleIPs | Where-Object { $_ -match '^\d+\.' })[0]
         addresses = @($status.Self.TailscaleIPs)
         dns_name = "$($status.Self.DNSName)".TrimEnd('.')
+        funnel = $null
     }
-    if ($status.BackendState -ne 'Running') { $info.address = $null }
+    if ($status.BackendState -ne 'Running') { $info.address = $null } else { $info.funnel = Get-FunnelUrl $exe }
     return $info
+}
+
+# ---- Funnel: ScreenSender at a public https link through Tailscale, for browsers without Tailscale
+
+function Get-ScreenSenderRoot {
+    # The installed copy (its task's folder), which may not be this clone.
+    $task = Get-ScheduledTask -TaskName 'ScreenSender' -ErrorAction SilentlyContinue
+    $dir = if ($task) { "$(@($task.Actions)[0].WorkingDirectory)" } else { '' }
+    if ($dir -and (Test-Path (Join-Path $dir 'server.py'))) { return $dir }
+    return $repo
+}
+
+function Get-FunnelTarget($root) {
+    $port = 8005; $https = $false  # server.py's defaults
+    foreach ($name in 'config.json', 'config.example.json') {
+        $path = Join-Path $root $name
+        if (-not (Test-Path $path)) { continue }
+        try { $config = Get-Content $path -Raw -Encoding UTF8 | ConvertFrom-Json } catch { continue }
+        if ($config.port) { $port = [int]$config.port }
+        $https = [bool]$config.https
+        break
+    }
+    # ScreenSender's own certificate is self-signed: Funnel takes it as it is (+insecure) and shows
+    # visitors a real one of its own.
+    if ($https) { return "https+insecure://127.0.0.1:$port" }
+    return "http://127.0.0.1:$port"
+}
+
+function Get-FunnelUrl($exe) {
+    try { $serve = (& $exe funnel status --json 2>$null) -join "`n" | ConvertFrom-Json } catch { return $null }
+    if (-not $serve.AllowFunnel) { return $null }
+    foreach ($entry in $serve.AllowFunnel.PSObject.Properties) {
+        if ($entry.Value -and $entry.Name -match '^(.+):(\d+)$') {
+            if ($Matches[2] -eq '443') { return "https://$($Matches[1])/" }
+            return "https://$($Matches[1]):$($Matches[2])/"
+        }
+    }
+    return $null
+}
+
+function Enable-Funnel($target) {
+    # The first time in a Tailscale network it prints a link to allow Funnel there and waits for it.
+    & (Find-Tailscale) funnel --bg --yes $target
+    if ($LASTEXITCODE -ne 0) { throw "tailscale funnel failed (exit $LASTEXITCODE)" }
 }
 
 # ---- the key: kept while it is still authorized here, else made here; the file gives it to the other computer
@@ -319,6 +368,7 @@ $public = [ordered]@{
 
 $os = Get-CimInstance Win32_OperatingSystem
 $screenSender = [bool](Get-ScheduledTask -TaskName 'ScreenSender' -ErrorAction SilentlyContinue)
+$screenSenderRoot = Get-ScreenSenderRoot
 
 $access = [ordered]@{
     format = 'screensender-access/1'
@@ -339,7 +389,7 @@ $access = [ordered]@{
     full_tunnel_vpn = $fullVpn
     public = $public
     interfaces = $interfaces
-    repo = $repo
+    repo = $screenSenderRoot  # the installed copy: its CLAUDE.md and runtime\ are what Claude needs
     screensender_installed = $screenSender
 }
 function Save-Access {
@@ -411,4 +461,27 @@ if (-not $tailscaleDone) {
         Write-Host "Tailscale: $($_.Exception.Message)." -ForegroundColor Yellow
     }
     Show-Tailscale
+}
+
+# ---- and Funnel, once Tailscale runs. Done again on every run: cheap once allowed, and it follows a
+# changed port or https.
+
+if ($access.tailscale.address -and -not ($NoFunnel -or $NoTailscale)) {
+    $target = Get-FunnelTarget $screenSenderRoot
+    if (-not $access.tailscale.funnel) {
+        Write-Host ''
+        Write-Host '==== Tailscale Funnel: ScreenSender at a public link, for any browser ====' -ForegroundColor Green
+        Write-Host 'If a link appears below, the owner of the Tailscale account opens it and allows Funnel; this' -ForegroundColor Yellow
+        Write-Host 'window waits for that. Not wanted? Close the window now: everything above is done.' -ForegroundColor Yellow
+    }
+    try {
+        Enable-Funnel $target
+        $access.tailscale = Get-TailscaleInfo
+        Save-Access
+        if (-not $access.tailscale.funnel) { throw 'it is not on after all' }
+        Write-Host "ScreenSender for any browser: $($access.tailscale.funnel) (Tailscale Funnel -> $target)" -ForegroundColor Green
+        Write-Host '           Open to the whole internet, like a forwarded port: only the ScreenSender password guards it.'
+    } catch {
+        Write-Host "Funnel: $($_.Exception.Message)." -ForegroundColor Yellow
+    }
 }

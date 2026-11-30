@@ -2,12 +2,15 @@
 """Gives Claude Code on another computer SSH access to this Linux PC (Raspberry Pi OS and other
 Debian-like systems) in one step, and writes everything that computer needs into one file.
 Started by give-claude-access.sh in the repository root, as the user Claude is to log in as:
-    bash give-claude-access.sh [--port 22] [--out <file>] [--no-tailscale] [--new-key]
+    bash give-claude-access.sh [--port 22] [--out <file>] [--no-tailscale] [--no-funnel] [--new-key]
 The Linux counterpart of give-access.ps1. It makes sure the OpenSSH server runs and starts at boot,
 adds a key for Claude to this user's ~/.ssh/authorized_keys, and writes claude-access-<this PC>.json
 in the same format, with "shell": "bash". On the other computer, ssh\\import-access.ps1 reads that
-file. The last step installs Tailscale and signs it in (a link and a QR code to log in with), then
-adds its address to the file; Ctrl+C there gives up Tailscale only, and --no-tailscale skips it.
+file. The last steps install Tailscale and sign it in (a link and a QR code to log in with), then
+turn on Tailscale Funnel: ScreenSender at a public https link (https://<this PC>.<tailnet>.ts.net/)
+that opens in any browser, without Tailscale there and without port forwarding. Both go into the
+file. Ctrl+C there gives up only those steps; --no-tailscale skips both, --no-funnel only Funnel.
+Run it again after changing ScreenSender's port or https, so Funnel follows.
 The file gives this user's access, sudo included: carry it over privately and delete it afterwards.
 Safe to run again. The key stays the same while it is still authorized (a copy is kept in
 ~/.ssh/claude-access_ed25519); --new-key makes a new one, and the old one stops working: do that
@@ -225,7 +228,57 @@ def tailscale():
     running = status.get("BackendState") == "Running"
     return {"state": status.get("BackendState"),
             "address": next((ip for ip in ips if ":" not in ip), None) if running else None,
-            "addresses": ips, "dns_name": (me.get("DNSName") or "").rstrip(".")}
+            "addresses": ips, "dns_name": (me.get("DNSName") or "").rstrip("."),
+            "funnel": funnel_url() if running else None}
+
+
+# ---------------------------------------------------------------- Funnel: ScreenSender at a public link
+
+def screensender_root():
+    """The installed copy (the folder of its user service), which may not be this clone."""
+    try:
+        unit = (Path.home() / ".config/systemd/user/screensender.service").read_text()
+        root = Path(re.search(r"^WorkingDirectory=(.+)$", unit, re.M).group(1).strip())
+        if (root / "server.py").exists():
+            return root
+    except (OSError, AttributeError):
+        pass
+    return REPO
+
+
+def funnel_target(root):
+    port, https = 8005, False  # server.py's defaults
+    for name in ("config.json", "config.example.json"):
+        try:
+            config = json.loads((root / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        port, https = int(config.get("port") or port), bool(config.get("https"))
+        break
+    # ScreenSender's own certificate is self-signed: Funnel takes it as it is (+insecure) and shows
+    # visitors a real one of its own.
+    return f"https+insecure://127.0.0.1:{port}" if https else f"http://127.0.0.1:{port}"
+
+
+def funnel_url():
+    try:
+        serve = json.loads(run("sudo", "-n", "tailscale", "funnel", "status", "--json", check=False, timeout=10) or "{}")
+    except (ValueError, OSError, subprocess.TimeoutExpired):
+        return None
+    for host_port, on in (serve.get("AllowFunnel") or {}).items():
+        host, _, port = host_port.rpartition(":")
+        if on and host:
+            return f"https://{host}/" if port == "443" else f"https://{host}:{port}/"
+    return None
+
+
+def enable_funnel(target):
+    """The first time in a Tailscale network it prints a link to allow Funnel there and waits for it."""
+    try:
+        if subprocess.run(["sudo", "tailscale", "funnel", "--bg", "--yes", target]).returncode:
+            raise RuntimeError("tailscale funnel failed")
+    except KeyboardInterrupt:
+        raise RuntimeError("skipped") from None
 
 
 def trace_ip(url):
@@ -303,6 +356,7 @@ def main():
     p.add_argument("--port", type=int, default=22)
     p.add_argument("--out")
     p.add_argument("--no-tailscale", action="store_true", help="do not install or sign in Tailscale")
+    p.add_argument("--no-funnel", action="store_true", help="do not put ScreenSender on a public Tailscale Funnel link")
     p.add_argument("--new-key", action="store_true", help="a new key; the one given before stops working")
     a = p.parse_args()
     if os.geteuid() == 0:
@@ -336,6 +390,7 @@ def main():
     own = {i.split("/")[0] for f in interfaces for i in f["ipv4"] + f["ipv6"]}
     cgnat = None if not router_wan else bool(private_ip(router_wan) or (public_ip and router_wan != public_ip))
     unit = Path.home() / ".config/systemd/user/screensender.service"
+    root = screensender_root()
 
     access = {
         "format": "screensender-access/1",
@@ -359,7 +414,7 @@ def main():
                    "ipv6_on_this_pc": bool(public_v6 and public_v6 in own),
                    "router_wan_ipv4": router_wan, "behind_cgnat": cgnat},
         "interfaces": interfaces,
-        "repo": str(REPO),
+        "repo": str(root),  # the installed copy: its CLAUDE.md and runtime/ are what Claude needs
         "screensender_installed": unit.exists(),
     }
     def save():
@@ -408,21 +463,41 @@ def main():
     print("\nGive this file to Claude on the other computer, privately (not by e-mail or chat).")
     print("It gives this account's access to this PC, sudo included. Delete it here once it has been copied.")
 
-    # The last step: Tailscale. SSH and the file are done: stopping here (Ctrl+C) gives up Tailscale only.
-    if tailscale_done:
+    # The last steps: Tailscale, then Funnel. SSH and the file are done: stopping here (Ctrl+C) gives
+    # up only these.
+    if not tailscale_done:
+        print("\n==== Last step: Tailscale, a way in from anywhere without router setup ====")
+        print("Not wanted? Press Ctrl+C (or close the window): SSH and the file above are ready without it.")
+        try:
+            connect_tailscale()
+            access["tailscale"] = tailscale()
+            save()
+            print(f"\nTailscale is on; its address is in {out} now.")
+        except RuntimeError as e:
+            print(f"Tailscale: {e}.")
+        except KeyboardInterrupt:
+            print("\nTailscale: skipped.")
+        show_tailscale()
+
+    # Funnel, once Tailscale runs. Done again on every run: cheap once allowed, and it follows a
+    # changed port or https.
+    if a.no_funnel or a.no_tailscale or not (access["tailscale"] and access["tailscale"]["address"]):
         return
-    print("\n==== Last step: Tailscale, a way in from anywhere without router setup ====")
-    print("Not wanted? Press Ctrl+C (or close the window): SSH and the file above are ready without it.")
+    target = funnel_target(root)
+    if not access["tailscale"]["funnel"]:
+        print("\n==== Tailscale Funnel: ScreenSender at a public link, for any browser ====")
+        print("If a link appears below, the owner of the Tailscale account opens it and allows Funnel; this")
+        print("waits for that. Not wanted? Press Ctrl+C: everything above is done.")
     try:
-        connect_tailscale()
+        enable_funnel(target)
         access["tailscale"] = tailscale()
         save()
-        print(f"\nTailscale is on; its address is in {out} now.")
+        if not access["tailscale"]["funnel"]:
+            raise RuntimeError("it is not on after all")
+        print(f"ScreenSender for any browser: {access['tailscale']['funnel']} (Tailscale Funnel -> {target})")
+        print("           Open to the whole internet, like a forwarded port: only the ScreenSender password guards it.")
     except RuntimeError as e:
-        print(f"Tailscale: {e}.")
-    except KeyboardInterrupt:
-        print("\nTailscale: skipped.")
-    show_tailscale()
+        print(f"Funnel: {e}.")
 
 
 if __name__ == "__main__":

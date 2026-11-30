@@ -2,7 +2,8 @@
 rem Gives Claude Code on another computer SSH access to this PC, and writes what it needs into
 rem claude-access-<this PC>.json next to this file. Double-click it; Windows asks for admin rights.
 rem Its last step installs Tailscale and waits while you sign it in: close the window then to skip
-rem it (SSH and the file are ready by then), or start it with -NoTailscale.
+rem it (SSH and the file are ready by then), or start it with -NoTailscale. Then it puts
+rem ScreenSender on a public Tailscale Funnel link (https://<PC>.<tailnet>.ts.net/); -NoFunnel skips that.
 rem Run it again any time (after signing in to Tailscale, after the network changed): the key stays
 rem the same unless started with -NewKey. Details: ssh\give-access.ps1 and ssh\README.md.
 

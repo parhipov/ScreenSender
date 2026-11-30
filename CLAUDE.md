@@ -46,7 +46,7 @@ Do this while the user is at the PC, in an elevated PowerShell. Over SSH from th
 works as well (the shell there is elevated): the user runs `give-claude-access.bat` on the PC and
 gives you the file, you import it as in [ssh/CLAUDE.md](ssh/CLAUDE.md), and then do every step
 below through `ssh\remote.ps1`. Skip steps 5 and 7 then: the .bat has already set up Tailscale
-(unless run with `-NoTailscale`) and SSH.
+(unless run with `-NoTailscale`), Funnel and SSH; step 8 still checks Funnel's target.
 
 1. Check `python --version` (3.10 or newer) and `git --version`. If one is missing:
    `winget install Python.Python.3.12` or `winget install Git.Git`, then open a new shell.
@@ -61,7 +61,13 @@ below through `ssh\remote.ps1`. Skip steps 5 and 7 then: the .bat has already se
    if the user does not want the admin shell). It must end with "The server is up". Act on every
    WARNING it prints (firewall rules that block Python).
 7. Set up SSH for Claude, the way in that does not depend on ScreenSender: [ssh/CLAUDE.md](ssh/CLAUDE.md).
-8. Show the user the addresses from `runtime\server.log` and let them log in from the phone.
+8. Tailscale Funnel, the public link for any browser (unless the user does not want the page public):
+   `tailscale funnel status` must show `Funnel on` and proxy to this install's port and scheme
+   (`http://127.0.0.1:8005`, or `https+insecure://127.0.0.1:8005` with `"https": true`). A .bat run
+   before `config.json` existed pointed it at the defaults: run
+   `& 'C:\Program Files\Tailscale\tailscale.exe' funnel --bg --yes <target>` again. Details in [ssh/CLAUDE.md](ssh/CLAUDE.md).
+9. Show the user the addresses from `runtime\server.log` (the Funnel link among them) and let them
+   log in from the phone.
 
 ### The public address
 
@@ -121,7 +127,7 @@ their OK; the physical items are theirs.
    (most routers have it), or the user loses the address when it changes. Some providers (CGNAT)
    give no public IP at all; the test below shows that. Tailscale on the PC and the phone avoids
    all of this: the phone then opens ScreenSender at the PC's Tailscale address, with no port
-   forwarding.
+   forwarding. Tailscale Funnel on the PC alone does too, for any browser: `https://<pc>.<tailnet>.ts.net/`.
 10. **A second way in.** SSH from `ssh/` lets Claude on the user's laptop repair ScreenSender while
     the PC is up. For the screen itself, recommend a remote access tool that does not depend on
     ScreenSender, such as Chrome Remote Desktop: it runs as a service and works even on the lock screen. Not

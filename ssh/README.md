@@ -47,6 +47,15 @@ no password of yours: they send you the link, you open it and log in with your a
 key expiry" for the PC, or it drops out of Tailscale in about six months. To skip Tailscale, start
 the .bat from a command prompt as `give-claude-access.bat -NoTailscale`.
 
+Then it turns on [Tailscale Funnel](https://tailscale.com/kb/1223/funnel): ScreenSender at a public
+link such as `https://home-pc.<your tailnet>.ts.net/`, with a real certificate, that opens in any
+browser, with no Tailscale on the phone and no port forwarded on the router. The first time in a
+Tailscale network it shows a link to allow Funnel there: the owner of the account opens it and
+presses Enable, and the .bat goes on. The link goes into the file and into ScreenSender's startup
+output. It is open to the whole internet, like a forwarded port: only ScreenSender's password guards
+it. `-NoFunnel` skips this step; `tailscale funnel reset` on the PC turns it off. After changing
+ScreenSender's `port` or `https`, run the .bat again so Funnel follows.
+
 Take that file to your computer privately (a USB stick, your own cloud folder), and give it to Claude
 Code there, or import it yourself:
 
@@ -76,9 +85,9 @@ bash ~/ScreenSender/give-claude-access.sh
 
 It asks for sudo, installs and starts the OpenSSH server (Raspberry Pi OS ships with it off), adds a
 key for Claude to that user's `~/.ssh/authorized_keys` and writes the same kind of file; Tailscale
-comes last, as above (Ctrl+C there skips it). Import it on your
-computer as above; `remote.ps1` then runs bash code there instead of PowerShell. `--no-tailscale`
-and `--new-key` work as `-NoTailscale` and `-NewKey` above. It does not switch password logins off:
+and Funnel come last, as above (Ctrl+C there skips them). Import it on your
+computer as above; `remote.ps1` then runs bash code there instead of PowerShell. `--no-tailscale`,
+`--no-funnel` and `--new-key` work as `-NoTailscale`, `-NoFunnel` and `-NewKey` above. It does not switch password logins off:
 do that yourself before you forward a port to the Pi from the internet.
 
 ## Set up step by step

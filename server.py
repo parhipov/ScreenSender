@@ -1258,20 +1258,41 @@ def lan_ips():
 TAILSCALE_EXE = r"C:\Program Files\Tailscale\tailscale.exe"
 
 
-def tailscale_addresses():
-    """This PC's Tailscale IP and name when Tailscale runs here: a way in without port forwarding."""
+def tailscale_json(*args):
+    """The output of `tailscale <args> --json`, or None without Tailscale or an answer from it."""
     exe = shutil.which("tailscale") or (TAILSCALE_EXE if Path(TAILSCALE_EXE).exists() else None)
     if not exe:
-        return []
+        return None
     try:
-        r = subprocess.run([exe, "status", "--json"], capture_output=True, text=True, timeout=5,
+        r = subprocess.run([exe, *args, "--json"], capture_output=True, text=True, timeout=5,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        me = json.loads(r.stdout)["Self"]
-    except Exception:  # noqa: BLE001 - stopped, logged out, or an output we do not understand
+        return json.loads(r.stdout)
+    except Exception:  # noqa: BLE001 - stopped, no permission, or an output we do not understand
+        return None
+
+
+def tailscale_addresses():
+    """This PC's Tailscale IP and name when Tailscale runs here: a way in without port forwarding."""
+    try:
+        me = tailscale_json("status")["Self"]
+    except (TypeError, KeyError):
         return []
     ips = [ip for ip in me.get("TailscaleIPs") or [] if ":" not in ip]  # IPv4 is enough
     name = (me.get("DNSName") or "").rstrip(".")
     return ips + ([name] if name else [])
+
+
+def funnel_url(port):
+    """The public https link Tailscale Funnel gives this server (ssh/give-access sets it up), if any."""
+    serve = tailscale_json("funnel", "status")
+    if not isinstance(serve, dict):
+        return None
+    for host_port, on in (serve.get("AllowFunnel") or {}).items():
+        host, _, public_port = host_port.rpartition(":")
+        handler = (((serve.get("Web") or {}).get(host_port) or {}).get("Handlers") or {}).get("/") or {}
+        if on and host and handler.get("Proxy", "").rstrip("/").endswith((f"127.0.0.1:{port}", f"localhost:{port}")):
+            return f"https://{host}/" if public_port == "443" else f"https://{host}:{public_port}/"
+    return None
 
 
 def ensure_certificate(hosts):
@@ -1371,9 +1392,12 @@ if __name__ == "__main__":
         say(f"  LAN:      {scheme}://{host}:{port}/")
     for host in tailnet:
         say(f"  Tailscale: {scheme}://{host}:{port}/")
+    funnel = funnel_url(port) if tailnet else None
+    if funnel:
+        say(f"  Internet: {funnel} (Tailscale Funnel, any browser)")
     if cfg["public_ip"]:
         say(f"  Internet: {scheme}://{cfg['public_ip']}:{port}/")
-    else:
+    elif not funnel:
         say("  Internet: public_ip is not set in config.json")
     if cfg["https"]:
         say(f"  Certificate for the phone: {scheme}://{ip}:{port}/cert")

@@ -66,6 +66,7 @@ Delete the file on both computers afterwards.
 
 On the same network nothing else is needed. From outside, the laptop reaches the PC through a port
 forwarded on the router or through Tailscale; see [ssh/README.md](ssh/README.md#the-quickest-way-one-file).
+The phone opens ScreenSender at the Tailscale Funnel link the .bat sets up, from any browser.
 
 You can also open Claude Code on the PC itself and ask it to install ScreenSender following
 CLAUDE.md. To do it by hand, see [Quick start](#quick-start).
@@ -76,6 +77,7 @@ CLAUDE.md. To do it by hand, see [Quick start](#quick-start).
 |---|---|---|---|---|---|
 | ScreenSender + SSH | browser | no | yes, over SSH | can't see | HTTPS, SSH |
 | Same, over Tailscale | browser + Tailscale app | Tailscale | yes, over SSH | can't see | none |
+| Same, over Tailscale Funnel | browser | Tailscale | yes, over SSH | can't see | none (a public link) |
 | Chrome Remote Desktop | browser | Google | no | can see | none |
 | TeamViewer, AnyDesk | app | yes | no | can see | none |
 | RDP | app | no | no | can sign in | 3389 or VPN |
@@ -87,6 +89,9 @@ CLAUDE.md. To do it by hand, see [Quick start](#quick-start).
 - **Tailscale removes the open ports**, but every client needs the Tailscale app and an account,
   some networks block it, and the PC's key expires after about six months unless you turn key
   expiry off. The project supports both routes, and they don't depend on each other.
+- **Tailscale Funnel** (set up by `give-claude-access.bat`) gives ScreenSender a public https link
+  that opens in any browser without the app or a router: the page is then as public as with a
+  forwarded port, but the router stays closed.
 - **If the PC locks,** ScreenSender can't see the lock screen, Chrome Remote Desktop can. But the
   agent can restart the PC over SSH (`shutdown /r /t 0`); with automatic sign-in the screen is back
   in a couple of minutes.
@@ -156,7 +161,11 @@ or other devices will not reach the PC.
    and to put it into the certificate.
 
 With [Tailscale](https://tailscale.com) on the PC and on the device you connect from, no port
-forwarding is needed: the startup output then shows the PC's Tailscale address as well.
+forwarding is needed: the startup output then shows the PC's Tailscale address as well. With
+[Tailscale Funnel](https://tailscale.com/kb/1223/funnel) on the PC, the device needs no Tailscale
+either: ScreenSender gets a public link like `https://home-pc.<tailnet>.ts.net/` with a real
+certificate (the startup output shows it). `give-claude-access.bat` sets it up; by hand:
+`tailscale funnel --bg http://127.0.0.1:8005` (`https+insecure://127.0.0.1:8005` with `"https": true`).
 
 ### Raspberry Pi and Linux
 
