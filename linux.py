@@ -3,7 +3,8 @@
 server.py imports it only on Linux. The screen is whichever of these is there, looked for again
 on every layout check, so a desktop that comes up after the server is still found:
 
-  wayland  a wlroots compositor (labwc, wayfire, sway): grim takes the picture, wlr-randr lists outputs
+  wayland  a wlroots compositor (labwc, wayfire, sway): the picture comes over wlr-screencopy on a
+           connection kept open (grim per frame when that fails), wlr-randr lists outputs
   x11      an X server: mss, as on Windows
   fb       no desktop, a program drawing straight into /dev/fb0 (Qt's linuxfb, the text console)
 
@@ -16,9 +17,11 @@ import ctypes
 import ctypes.util
 import fcntl
 import glob
+import mmap
 import os
 import re
 import shutil
+import socket
 import stat
 import struct
 import subprocess
@@ -191,8 +194,8 @@ def parse_wlr_randr(text):
                     w, h = h, w
                 scale = o.get("scale", 1.0) or 1.0
                 outs.append({"left": o.get("x", 0), "top": o.get("y", 0),
-                             "width": round(w / scale), "height": round(h / scale)})
-            o = {} if line else None
+                             "width": round(w / scale), "height": round(h / scale), "name": o["name"]})
+            o = {"name": line.split()[0]} if line else None
             continue
         if o is None:
             continue
@@ -284,9 +287,10 @@ def ppm_to_array(data):
 
 
 class WaylandCapture(_Capture):
-    """grim, once per frame: a wlroots compositor (labwc, wayfire, sway) hands it the picture."""
+    """grim, once per frame: what is left when the screen copy over our own connection fails.
+    Several times slower: a process, a Wayland connection and 6 MB through a pipe per picture."""
 
-    name = "Wayland"
+    name = "Wayland (grim)"
     session = "wayland"
 
     def __init__(self, monitor, cursor=True):
@@ -296,6 +300,10 @@ class WaylandCapture(_Capture):
         self._cursor = ["-c"] if cursor else []
         self._last = None
 
+    def stale(self):
+        # Time to try the screen copy again: open_capture does, and comes back here if it fails.
+        return super().stale() or time.monotonic() >= _screencopy_retry_at
+
     def grab(self):
         m = self.monitor
         data = _run(["grim", *self._cursor, "-t", "ppm",
@@ -304,6 +312,306 @@ class WaylandCapture(_Capture):
             return None  # the same picture: nothing to scale and compare
         self._last = data
         return ppm_to_array(data)
+
+
+class _Wayland:
+    """A connection to the compositor in Wayland's wire format: as much of it as the screen copy needs.
+
+    A message is the object's id, then the opcode and the message's size as two halves of a word,
+    then the arguments as 32-bit words. A string is its length with the final zero, the bytes and
+    padding to a word. A file descriptor travels beside the message, not in it.
+    """
+
+    def __init__(self):
+        name = os.environ.get("WAYLAND_DISPLAY") or "wayland-0"
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            self.sock.settimeout(TOOL_TIMEOUT)
+            self.sock.connect(name if name.startswith("/") else os.path.join(_runtime_dir(), name))
+        except Exception:
+            self.sock.close()
+            raise
+        self._buf = b""
+        self._next, self._free = 2, []  # object ids; 1 is the display itself
+
+    def close(self):
+        self.sock.close()
+
+    def new_id(self):
+        # Ids the compositor has let go of are used again; otherwise its table grows with every frame.
+        if self._free:
+            return self._free.pop()
+        self._next += 1
+        return self._next - 1
+
+    @staticmethod
+    def string(text):
+        data = text.encode() + b"\0"
+        return struct.pack("<I", len(data)) + data + b"\0" * (-len(data) % 4)
+
+    def send(self, obj, opcode, payload=b"", fds=()):
+        msg = struct.pack("<IHH", obj, opcode, 8 + len(payload)) + payload
+        self.sock.settimeout(TOOL_TIMEOUT)
+        if fds:
+            socket.send_fds(self.sock, [msg], list(fds))
+        else:
+            self.sock.sendall(msg)
+
+    def read(self, timeout):
+        """The events that have arrived, as (object, opcode, payload); waits up to timeout for the first."""
+        events = []
+        while True:
+            while len(self._buf) >= 8:
+                obj, opcode, size = struct.unpack_from("<IHH", self._buf)
+                if size < 8:
+                    raise RuntimeError("Wayland: a message that cannot be")
+                if len(self._buf) < size:
+                    break
+                payload, self._buf = self._buf[8:size], self._buf[size:]
+                if obj == 1 and opcode == 0:  # wl_display.error: the connection is over
+                    about, code, n = struct.unpack_from("<III", payload)
+                    raise RuntimeError(f"Wayland error {code} on object {about}: "
+                                       f"{payload[12:12 + max(n - 1, 0)].decode(errors='replace')}")
+                if obj == 1 and opcode == 1:  # wl_display.delete_id
+                    self._free.append(struct.unpack("<I", payload)[0])
+                else:
+                    events.append((obj, opcode, payload))
+            if events:
+                return events
+            self.sock.settimeout(max(timeout, 0.001))
+            try:
+                chunk = self.sock.recv(65536)
+            except TimeoutError:
+                return events
+            if not chunk:
+                raise RuntimeError("the compositor closed the connection")
+            self._buf += chunk
+
+    def roundtrip(self, handle):
+        """Passes events to handle(object, opcode, payload) until the compositor has answered all that was sent."""
+        callback = self.new_id()
+        self.send(1, 0, struct.pack("<I", callback))  # wl_display.sync
+        end = time.monotonic() + TOOL_TIMEOUT
+        while True:
+            done = False
+            for obj, opcode, payload in self.read(end - time.monotonic()):
+                if obj == callback:
+                    done = True
+                else:
+                    handle(obj, opcode, payload)
+            if done:
+                return
+            if time.monotonic() >= end:
+                raise RuntimeError("the compositor does not answer")
+
+
+SCREENCOPY = "zwlr_screencopy_manager_v1"
+# wl_shm formats the picture may come in, as the byte order Pillow reads: XRGB, ARGB, XBGR, ABGR 8888.
+SHM_RAW = {0x34325258: "BGRX", 0x34325241: "BGRX", 0x34324258: "RGBX", 0x34324241: "RGBX"}
+# After a failure grim is used this long before the screen copy is tried again.
+SCREENCOPY_RETRY = 30.0
+_screencopy_retry_at = 0.0
+_screencopy_problem = None
+
+
+def _screencopy_failed(e):
+    global _screencopy_retry_at, _screencopy_problem
+    _screencopy_retry_at = time.monotonic() + SCREENCOPY_RETRY
+    if str(e) != _screencopy_problem:  # tried again every SCREENCOPY_RETRY: said once
+        log(f"Wayland screen copy unavailable ({e}); using grim")
+        _screencopy_problem = str(e)
+
+
+class ScreencopyCapture(_Capture):
+    """wlr-screencopy over one connection kept open: the compositor copies the output into shared
+    memory, and from the second picture on answers only when something on the screen has changed.
+
+    On a Pi 4 a picture takes about 60 ms and next to no CPU of ours; grim per frame took 200 ms
+    and 90 ms of CPU. A still screen costs nothing, and a change arrives as soon as it is drawn.
+    """
+
+    name = "Wayland"
+    session = "wayland"
+    WAIT = 0.1        # grab() waits this long for a change, then says "the same picture"
+    FIRST_WAIT = 1.0  # ... and this long for a picture asked for at once
+    REFRESH = 1.0     # a wait for a change is given up after this long and a picture taken anyway
+    GAP = 1.0         # grab() not called this long: nobody watched, the answer waiting may be old
+    GIVE_UP = 5.0     # no picture this long after asking for one at once: the compositor is stuck
+
+    def __init__(self, monitor, cursor=True):
+        self.monitor = monitor
+        self.raw = "BGRX"  # the byte order of grab()'s pixels, for server.py
+        self._cursor = int(bool(cursor))
+        self._frame = None        # the frame asked for and not answered yet
+        self._with_damage = False
+        self._asked = self._called = 0.0
+        self._have = False        # the compositor counts changes from a picture we have got
+        self._y_invert = False
+        self._geom = self._mm = self._pool = self._buffer = None
+        self._wl = _Wayland()
+        try:
+            self._setup()
+        except Exception:
+            self.close()
+            raise
+
+    def _setup(self):
+        wl = self._wl
+        registry = wl.new_id()
+        wl.send(1, 1, struct.pack("<I", registry))  # wl_display.get_registry
+        found = {}
+
+        def on_global(obj, opcode, p):
+            if obj == registry and opcode == 0:
+                name, n = struct.unpack_from("<II", p)
+                version = struct.unpack_from("<I", p, 8 + n + (-n % 4))[0]
+                found.setdefault(p[8:8 + n - 1].decode(), []).append((name, version))
+
+        wl.roundtrip(on_global)
+        if SCREENCOPY not in found or "wl_shm" not in found:
+            raise RuntimeError("the compositor has no wlr-screencopy")
+
+        def bind(interface, name, have, want):
+            obj, version = wl.new_id(), min(have, want)
+            wl.send(registry, 0, struct.pack("<I", name) + wl.string(interface) + struct.pack("<II", version, obj))
+            return obj, version
+
+        self._shm, _ = bind("wl_shm", *found["wl_shm"][0], 1)
+        self._manager, self._version = bind(SCREENCOPY, *found[SCREENCOPY][0], 3)
+        outputs = {bind("wl_output", name, have, 4)[0]: {"x": 0, "y": 0, "transform": 0, "name": None}
+                   for name, have in found.get("wl_output", [])}
+
+        def on_output(obj, opcode, p):
+            o = outputs.get(obj)
+            if o is None:
+                return
+            if opcode == 0:    # geometry: x, y, ..., the transform last
+                o["x"], o["y"] = struct.unpack_from("<ii", p)
+                o["transform"] = struct.unpack_from("<i", p, len(p) - 4)[0]
+            elif opcode == 4:  # name, as wlr-randr prints it
+                n = struct.unpack_from("<I", p)[0]
+                o["name"] = p[4:4 + n - 1].decode(errors="replace")
+
+        wl.roundtrip(on_output)
+        self._output = self._pick(outputs)
+
+    def _pick(self, outputs):
+        """The output that is this monitor. A picture of several outputs together is grim's work."""
+        m = self.monitor
+        if len(outputs) == 1:
+            chosen = next(iter(outputs))
+        else:
+            # Only a single output's monitor has a name (see parse_wlr_randr); by position when
+            # the compositor is too old to tell the outputs' names.
+            named = [k for k, o in outputs.items() if m.get("name") and o["name"] == m["name"]]
+            at = [k for k, o in outputs.items() if m.get("name") and (o["x"], o["y"]) == (m["left"], m["top"])]
+            if not named and len(at) != 1:
+                raise RuntimeError("no single output for this monitor" if outputs else "no outputs")
+            chosen = (named or at)[0]
+        if outputs[chosen]["transform"]:
+            raise RuntimeError("the output is rotated")  # the copy comes unrotated; grim turns it
+        return chosen
+
+    def close(self):
+        wl, self._wl = self._wl, None
+        if wl:
+            wl.close()
+        self._mm = None  # unmapped when the last picture made from it is gone
+
+    def _set_buffer(self, fmt, width, height, stride):
+        if (fmt, width, height, stride) == self._geom:
+            return
+        if fmt not in SHM_RAW:
+            raise RuntimeError(f"pixel format 0x{fmt:08x} is not supported")
+        wl = self._wl
+        if self._buffer:
+            wl.send(self._buffer, 0)  # wl_buffer.destroy
+            wl.send(self._pool, 1)    # wl_shm_pool.destroy
+        size = stride * height
+        fd = os.memfd_create("screensender")
+        try:
+            os.ftruncate(fd, size)
+            self._mm = mmap.mmap(fd, size)
+            self._pool, self._buffer = wl.new_id(), wl.new_id()
+            wl.send(self._shm, 0, struct.pack("<Ii", self._pool, size), fds=[fd])  # create_pool
+            wl.send(self._pool, 0, struct.pack("<IiiiiI", self._buffer, 0, width, height, stride, fmt))
+        finally:
+            os.close(fd)
+        self._geom = (fmt, width, height, stride)
+        self.raw = SHM_RAW[fmt]
+
+    def _request(self, with_damage):
+        self._frame = self._wl.new_id()
+        self._with_damage = with_damage
+        self._asked = time.monotonic()
+        self._y_invert = False
+        # capture_output: the frame, whether the pointer is drawn in, the output
+        self._wl.send(self._manager, 0, struct.pack("<IiI", self._frame, self._cursor, self._output))
+
+    def _drop(self):
+        # What a dropped frame still sends is passed over: its id is no frame of ours any more.
+        self._wl.send(self._frame, 1)  # destroy
+        self._frame = None
+
+    def _copy(self):
+        if not self._buffer:
+            raise RuntimeError("the compositor offers no shared-memory picture")
+        # copy_with_damage answers when the output has changed since our last picture; copy, at once.
+        self._wl.send(self._frame, 2 if self._with_damage else 0, struct.pack("<I", self._buffer))
+
+    def _event(self, obj, opcode, p):
+        """True when the picture asked for is in the buffer."""
+        if obj != self._frame:
+            return False
+        if opcode == 0:    # buffer: the format and size to give it
+            self._set_buffer(*struct.unpack("<IIII", p))
+            if self._version < 3:
+                self._copy()
+        elif opcode == 6:  # buffer_done (version 3): every kind of buffer has been named
+            self._copy()
+        elif opcode == 1:  # flags
+            self._y_invert = bool(struct.unpack("<I", p)[0] & 1)
+        elif opcode == 2:  # ready
+            self._drop()
+            return True
+        elif opcode == 3:  # failed: the output changed its mode or went away
+            self._drop()
+            raise RuntimeError("the compositor did not copy the screen")
+        return False
+
+    def grab(self):
+        """(h, w, 4) pixels, good until the next call; None when the screen has not changed."""
+        try:
+            return self._grab()
+        except Exception as e:
+            _screencopy_failed(e)
+            raise
+
+    def _grab(self):
+        now = time.monotonic()
+        if self._frame is not None and (now - self._called > self.GAP
+                                        or self._with_damage and now - self._asked > self.REFRESH):
+            # The answer may be a picture from long ago (nobody watched meanwhile). And a long
+            # wait is cut short in case the compositor does not count something as a change.
+            self._drop()
+            self._have = False
+        self._called = now
+        if self._frame is None:
+            self._request(self._have and self._version >= 2)
+        end = now + (self.WAIT if self._with_damage else self.FIRST_WAIT)
+        ready = False
+        while not ready:
+            for event in self._wl.read(end - time.monotonic()):
+                ready = self._event(*event) or ready
+            if not ready and time.monotonic() >= end:
+                if not self._with_damage and time.monotonic() - self._asked > self.GIVE_UP:
+                    raise RuntimeError("the compositor gives no picture")
+                return None
+        self._have = True
+        _fmt, w, h, stride = self._geom
+        px = np.frombuffer(self._mm, np.uint8).reshape(h, stride)
+        px = px.reshape(h, w, 4) if stride == w * 4 else px[:, :w * 4].reshape(h, w, 4)
+        return px[::-1] if self._y_invert else px
 
 
 FBIOGET_VSCREENINFO = 0x4600
@@ -399,6 +707,14 @@ def open_capture(monitor, cursor=True):
     if s == "x11":
         return X11Capture(monitor)
     if s == "wayland":
+        global _screencopy_problem
+        if time.monotonic() >= _screencopy_retry_at:
+            try:
+                cap = ScreencopyCapture(monitor, cursor)
+                _screencopy_problem = None
+                return cap
+            except Exception as e:  # noqa: BLE001 - an older compositor, several outputs in one picture ...
+                _screencopy_failed(e)
         return WaylandCapture(monitor, cursor)
     if s == "fb":
         return FbCapture(monitor)

@@ -200,8 +200,8 @@ their OK; the physical items are theirs.
 ## Linux (Raspberry Pi)
 
 `server.py` runs on Linux too, through `linux.py`. It finds the screen by itself and follows it when
-it changes: a Wayland desktop (labwc or wayfire, Raspberry Pi OS's default; grim takes the picture),
-X11 (mss), or no desktop at all, a program drawing into `/dev/fb0` (Qt's linuxfb). Programs that
+it changes: a Wayland desktop (labwc or wayfire, Raspberry Pi OS's default; the picture comes over
+wlr-screencopy, or from grim when that fails), X11 (mss), or no desktop at all, a program drawing into `/dev/fb0` (Qt's linuxfb). Programs that
 draw through DRM directly (Qt's eglfs, a kiosk without a compositor) do not show there. Clicks and
 keys go through `/dev/uinput`; text in any language through wtype (Wayland) or xdotool (X11). The
 same rules hold, translated:
@@ -246,7 +246,10 @@ same rules hold, translated:
   `curl -sk -o /dev/null -w "%{http_code}" https://127.0.0.1:8005/health`; `tail -30 runtime/server.log`.
   The log says which screen was found: `screen: Wayland (wayland-0)`, `X11 (:0)`, `the framebuffer`.
 - **A black or old picture:** the desktop draws through DRM and not into `/dev/fb0` (eglfs), or the
-  compositor is not a wlroots one (GNOME, KDE): grim cannot take its picture.
+  compositor is not a wlroots one (GNOME, KDE): neither wlr-screencopy nor grim can take its picture.
+- **A slow picture on Wayland:** the page's status line says `Wayland` when the picture comes over
+  wlr-screencopy and `Wayland (grim)` when it fell back to grim, several times slower; the log
+  says why (`Wayland screen copy unavailable (...)`). It tries the fast way again every 30 s.
 - **Clicks do nothing, or answer 503:** `ls -l /dev/uinput` must show the user as owner; if not,
   `sudo modprobe uinput` and `bash deploy/install.sh` again. Without uinput only xdotool on X11 and
   wtype on Wayland (keys only) remain.

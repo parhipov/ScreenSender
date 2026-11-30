@@ -185,8 +185,8 @@ the server as a systemd user service from boot. To try it without that: `python3
 The server finds the screen itself, and follows it when the desktop starts later or changes:
 
 - **Wayland** (Raspberry Pi OS's desktop, labwc or wayfire; any wlroots compositor): the picture
-  through `grim`, text through `wtype`, the clipboard through `wl-clipboard`. GNOME and KDE are not
-  supported.
+  straight from the compositor (wlr-screencopy; `grim` when that fails), text through `wtype`, the
+  clipboard through `wl-clipboard`. GNOME and KDE are not supported.
 - **X11**: the picture through mss, as on Windows; text through `xdotool`, the clipboard through `xclip`.
 - **No desktop**: a program that draws into the framebuffer `/dev/fb0` (Qt's `linuxfb`, the console).
   Programs drawing through DRM directly (Qt's `eglfs`) cannot be seen.

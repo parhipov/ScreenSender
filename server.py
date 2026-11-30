@@ -739,11 +739,15 @@ class Grabber(threading.Thread):
             return None
 
     def _to_image(self, buf):
-        """buf: (h, w, 4) BGRX from mss and DXGI, or (h, w, 3) RGB from grim and the framebuffer."""
+        """buf: (h, w, 4) BGRX from mss and DXGI, or (h, w, 3) RGB from grim and the framebuffer.
+        A capture whose four bytes come in another order says so in its `raw` (Wayland: RGBX)."""
         h, w = buf.shape[:2]
         if not buf.flags.c_contiguous:
             buf = np.ascontiguousarray(buf)
-        img = Image.frombuffer("RGB", (w, h), buf, "raw", "BGRX" if buf.shape[2] == 4 else "RGB", 0, 1)
+        raw = getattr(self._capture, "raw", "BGRX") if buf.shape[2] == 4 else "RGB"
+        # frombytes, not frombuffer: that one maps RGBX as it is, four bytes a pixel, and the
+        # picture would change when the capture fills its buffer again.
+        img = Image.frombytes("RGB", (w, h), buf, "raw", raw, 0, 1)
         if self.max_width and w > self.max_width:
             # reducing_gap: an integer-factor reduce first, then the exact resize; twice as fast.
             img = img.resize((self.max_width, round(h * self.max_width / w)), Image.BILINEAR,
