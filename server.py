@@ -1243,7 +1243,8 @@ def lan_ips():
     if IS_WINDOWS:
         try:
             out = subprocess.run(["route", "print", "-4", "0.0.0.0"], capture_output=True, text=True,
-                                 timeout=5, creationflags=subprocess.CREATE_NO_WINDOW).stdout
+                                 errors="replace", timeout=5,
+                                 creationflags=subprocess.CREATE_NO_WINDOW).stdout
             # Destination, netmask, gateway, interface, metric; numbers, whatever the language.
             ips = [f[3] for f in (line.split() for line in out.splitlines())
                    if len(f) == 5 and f[0] == f[1] == "0.0.0.0"]
@@ -1268,8 +1269,9 @@ def tailscale_json(*args):
     if not exe:
         return None
     try:
-        r = subprocess.run([exe, *args, "--json"], capture_output=True, text=True, timeout=5,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        # Its JSON is UTF-8; the locale's code page (cp1252) chokes on a peer named in Cyrillic.
+        r = subprocess.run([exe, *args, "--json"], capture_output=True, encoding="utf-8", errors="replace",
+                           timeout=5, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return json.loads(r.stdout)
     except Exception:  # noqa: BLE001 - stopped, no permission, or an output we do not understand
         return None
