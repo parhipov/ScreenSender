@@ -24,6 +24,7 @@
     background: rgba(40,40,40,.75); color: #fff; border: 1px solid #666;
     border-radius: 6px; padding: 6px 10px; font: inherit;
   }
+  #bar button svg { display: block; }
   #bar button.on { background: rgba(0,120,215,.85); border-color: #3a9be8; }
   #bar.hidden button:not(#toggleBar) { display: none; }
   #bar.hidden ~ #status { display: none; }
@@ -33,6 +34,7 @@
     padding: 3px 8px; border-radius: 4px; pointer-events: none; white-space: nowrap;
   }
   #status.hint { background: rgba(0,120,215,.85); }
+  @media (max-width: 600px) { #status { top: 48px; } }   /* no room next to the buttons */
   .ripple {
     position: fixed; width: 30px; height: 30px; margin: -15px 0 0 -15px;
     border-radius: 50%; border: 2px solid #fff; pointer-events: none; z-index: 3;
@@ -40,6 +42,31 @@
   }
   .ripple.right { border-color: #ffb000; }
   @keyframes ripple { to { transform: scale(1.8); opacity: 0; } }
+
+  /* Standby: the last picture stays, dimmed, under a layer that takes every tap. */
+  #standby {
+    display: none; position: fixed; inset: 0; z-index: 5; background: rgba(0,0,0,.75); color: #fff;
+    flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+    padding: 16px; text-align: center; cursor: pointer; touch-action: none;
+    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  }
+  #standby.open { display: flex; }
+  #standbyState { font-size: 24px; }
+  #standbyState::before {
+    content: ''; display: inline-block; width: 14px; height: 14px; margin-right: 10px;
+    border-radius: 50%; background: #888;
+  }
+  #standby.ok #standbyState::before { background: #2ecc71; }
+  #standby.stuck #standbyState::before { background: #ffb000; }
+  #standby.down #standbyState::before { background: #e74c3c; }
+  #standbyHint { font-size: 15px; color: #bbb; }
+  #idleNote {
+    display: none; position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 4;
+    width: max-content; max-width: calc(100vw - 24px); box-sizing: border-box; padding: 12px 16px;
+    font: inherit; font-size: 15px; color: #fff; background: rgba(0,120,215,.92);
+    border: 1px solid #3a9be8; border-radius: 8px;
+  }
+  #idleNote.open { display: block; }
 
   #kb {
     display: none; flex-direction: column; gap: 6px; padding: 6px;
@@ -110,34 +137,47 @@
 <div id="bar">
   <button id="monBtn" style="display:none"></button>
   <button id="qBtn" title="Picture quality"></button>
-  <button id="clicks" class="on" data-t="clicks">Clicks</button>
+  <button id="clicks" class="on"><svg viewBox="0 0 16 16" width="16" height="16" fill="none"
+    stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><rect x="3.5" y="1" width="9" height="14" rx="4.5"/><path d="M8 4v2.5"/></svg></button>
   <button id="kbBtn">⌨</button>
+  <button id="standbyBtn">☾</button>
   <button id="fs">⛶</button>
   <button id="toggleBar">☰</button>
 </div>
 <div id="status" data-t="connecting">Connecting…</div>
+<button id="idleNote"></button>
+<div id="standby">
+  <div id="standbyState"></div>
+  <div id="standbyHint"></div>
+</div>
 
 <script>
 // ---- interface language: Russian when the browser prefers Russian, English otherwise
 const LANG = (navigator.languages?.[0] || navigator.language || '').toLowerCase().startsWith('ru') ? 'ru' : 'en';
 const TEXT = {
   en: {
-    connecting: 'Connecting…', clicks: 'Clicks', copy: 'Copy', undo: 'Undo', fromPhone: '📋 From phone',
+    connecting: 'Connecting…', clicks: 'Mouse control', copy: 'Copy', undo: 'Undo', fromPhone: '📋 From phone',
     typeHere: 'Type here: the text goes straight to the PC', quality: 'Picture quality',
     low: 'Low', normal: 'Normal', high: 'Sharp', fps: 'fps', kbs: 'KB/s', allMonitors: 'all',
     noConnection: 'No connection, reconnecting…', monitorFailed: 'Monitor not switched',
     clickFailed: 'Click not sent', scrollFailed: 'Scroll not sent', keysFailed: 'Keys not sent',
     pasteHint: 'Long-press the text field → Paste',
     taskManager: 'Task Manager', menuKey: 'Menu', dragFailed: 'Drag not sent',
+    standby: 'Standby: no picture, no traffic', checking: 'Checking the server…', serverOk: 'Standby · server is up',
+    serverStuck: 'Server is up, but screen capture hangs since', serverDown: 'No connection since',
+    wakeHint: 'Tap or press a key to see the screen', idleNote: s => `Standby in ${s} s. Tap here to keep watching`,
   },
   ru: {
-    connecting: 'Подключение…', clicks: 'Клики', copy: 'Копир.', undo: 'Отмена', fromPhone: '📋 С телефона',
+    connecting: 'Подключение…', clicks: 'Управление мышью', copy: 'Копир.', undo: 'Отмена', fromPhone: '📋 С телефона',
     typeHere: 'Печатайте — текст сразу уходит на ПК', quality: 'Качество картинки',
     low: 'Эконом', normal: 'Обычно', high: 'Чётко', fps: 'к/с', kbs: 'КБ/с', allMonitors: 'все',
     noConnection: 'Нет связи, переподключение…', monitorFailed: 'Монитор не переключён',
     clickFailed: 'Клик не отправлен', scrollFailed: 'Прокрутка не отправлена', keysFailed: 'Клавиши не отправлены',
     pasteHint: 'Удерживайте поле ввода → «Вставить»',
     taskManager: 'Диспетчер задач', menuKey: 'Меню', dragFailed: 'Перетаскивание не отправлено',
+    standby: 'Ожидание: без картинки и трафика', checking: 'Проверка сервера…', serverOk: 'Ожидание · сервер на связи',
+    serverStuck: 'Сервер отвечает, но захват экрана завис с', serverDown: 'Нет связи с',
+    wakeHint: 'Нажмите, чтобы включить картинку', idleNote: s => `Ожидание через ${s} с. Нажмите здесь, чтобы смотреть дальше`,
   },
 };
 const tr = key => TEXT[LANG][key];
@@ -152,6 +192,8 @@ const ctx = pic.getContext('2d');
 const cctx = cursorLayer.getContext('2d');
 const statusEl = document.getElementById('status');
 const clicksBtn = document.getElementById('clicks');
+clicksBtn.title = tr('clicks');
+clicksBtn.setAttribute('aria-label', tr('clicks'));
 const kbBtn = document.getElementById('kbBtn');
 let clicksOn = true;
 let inputAllowed = false;
@@ -254,12 +296,152 @@ function visibleRect() {
   return [x0, y0, Math.max(0, x1 - x0), Math.max(0, y1 - y0)];
 }
 
+// ---- standby: a page that is open but not used stops asking for the picture and only checks,
+// now and then, that the server is alive. It starts by itself after STANDBY_AFTER_MS without
+// input on this page, or with the button. A page in a background tab does the same check.
+const STANDBY_AFTER_MS = 30 * 60 * 1000;
+const STANDBY_NOTE_MS = 30 * 1000;      // the warning before it
+const CHECK_MS = 30 * 1000;
+const CHECK_FAILED_MS = 5 * 1000;       // sooner after a failure, to notice the return quickly
+const CHECK_TIMEOUT_MS = 10 * 1000;
+const standbyEl = document.getElementById('standby');
+const idleNote = document.getElementById('idleNote');
+const standbyBtn = document.getElementById('standbyBtn');
+standbyBtn.title = tr('standby');
+let mode = 'live';           // 'live', 'standby', or 'waking': asked for the picture, not drawn yet
+let standbyByHand = false;
+let refocusKb = false;
+let lastActive = Date.now();
+let serverState = '';        // '' (not known yet), 'ok', 'stuck' (the capture loop hangs), 'down'
+let badSince = null;
+let resume = null;           // ends the frame loop's pause at once
+
+function setServer(state) {
+  if (state !== serverState) {
+    if (state === 'stuck' || state === 'down') badSince = new Date();
+    serverState = state;
+    // Seen without opening the tab; the address tells several PCs apart.
+    document.title = `${state === 'ok' ? '🟢' : state === 'stuck' ? '🟡' : '🔴'} ${location.hostname} · ScreenSender`;
+  }
+  showStandby();
+}
+function showStandby() {
+  standbyEl.className = mode === 'live' ? '' : 'open ' + serverState;
+  if (mode === 'live') return;
+  let text;
+  if (serverState === 'stuck' || serverState === 'down') {
+    const time = { hour: '2-digit', minute: '2-digit' };
+    const today = badSince.toDateString() === new Date().toDateString();
+    text = tr(serverState === 'down' ? 'serverDown' : 'serverStuck') + ' '
+      + badSince.toLocaleString(LANG, today ? time : { day: 'numeric', month: 'short', ...time });
+  } else {
+    text = tr(mode === 'waking' ? 'connecting' : serverState === 'ok' ? 'serverOk' : 'checking');
+  }
+  document.getElementById('standbyState').textContent = text;
+  document.getElementById('standbyHint').textContent = mode === 'standby' ? tr('wakeHint') : '';
+}
+function enterStandby(byHand) {
+  mode = 'standby';
+  standbyByHand = byHand;
+  idleNote.classList.remove('open');
+  refocusKb = document.activeElement === kbInput;
+  document.activeElement?.blur();   // typing blind must not reach the PC
+  takeMods();
+  showStandby();
+  inflight?.abort();
+  checkServer();
+}
+function wake() {
+  if (mode !== 'standby') return;
+  mode = 'waking';
+  lastActive = Date.now();
+  showStandby();
+  resume?.();
+}
+function goLive() {
+  mode = 'live';
+  lastActive = Date.now();
+  showStandby();
+  if (refocusKb) kbInput.focus();
+}
+
+let checkTimer = null, checking = false;
+async function checkServer() {
+  if (checking) return;
+  clearTimeout(checkTimer);
+  if (mode !== 'standby' && !document.hidden) return;   // the frame loop knows better
+  checking = true;
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), CHECK_TIMEOUT_MS);
+  let state = 'down';
+  try {
+    const r = await fetch('health', { cache: 'no-store', signal: abort.signal });
+    // A proxy in between may answer 503 too, for a server that is gone: only its own JSON counts.
+    const ok = (await r.json()).ok;
+    state = ok === true ? 'ok' : ok === false ? 'stuck' : 'down';
+  } catch {}
+  clearTimeout(timer);
+  checking = false;
+  if (mode !== 'standby' && !document.hidden) return;
+  setServer(state);
+  checkTimer = setTimeout(checkServer, state === 'ok' ? CHECK_MS : CHECK_FAILED_MS);
+}
+
+// Any input on the page counts as use. Browsers also send pointer moves when only the page
+// under a still mouse changes: those carry the same position.
+let lastMouse = '';
+for (const type of ['pointermove', 'pointerdown', 'wheel', 'keydown', 'input', 'paste']) {
+  window.addEventListener(type, e => {
+    if (type === 'pointermove') {
+      const at = e.screenX + ',' + e.screenY;
+      if (at === lastMouse) return;
+      lastMouse = at;
+    }
+    lastActive = Date.now();
+  }, { capture: true, passive: true });
+}
+setInterval(() => {
+  if (mode === 'standby' || document.hidden) return;
+  if (drag) lastActive = Date.now();
+  const left = lastActive + STANDBY_AFTER_MS - Date.now();
+  if (left <= 0) { enterStandby(false); return; }
+  if (left <= STANDBY_NOTE_MS && mode === 'live') idleNote.textContent = tr('idleNote')(Math.ceil(left / 1000));
+  idleNote.classList.toggle('open', left <= STANDBY_NOTE_MS && mode === 'live');
+}, 1000);
+idleNote.onclick = () => idleNote.classList.remove('open');
+standbyBtn.addEventListener('pointerdown', e => e.preventDefault());   // the focus stays, to be given back
+standbyBtn.onclick = () => enterStandby(true);
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    lastActive = Date.now();
+    if (!standbyByHand) wake();   // back on the tab: the picture is wanted again
+  }
+  checkServer();
+});
+
+// The tap or key that wakes the page goes no further: the picture it was aimed at is old.
+standbyEl.addEventListener('click', wake);
+standbyEl.addEventListener('contextmenu', e => { e.preventDefault(); wake(); });
+window.addEventListener('keydown', e => {
+  if (mode === 'live') return;
+  e.stopImmediatePropagation();
+  // Ctrl+Tab, F5 and the like are meant for the browser.
+  if (e.ctrlKey || e.altKey || e.metaKey || /^(F\d{1,2}|Control|Alt|AltGraph|Shift|Meta)$/.test(e.key)) return;
+  e.preventDefault();
+  wake();
+}, true);
+window.addEventListener('paste', e => {
+  if (mode !== 'live') { e.preventDefault(); e.stopImmediatePropagation(); }
+}, true);
+
 // ---- frames: request the next update only after the previous one has been drawn,
 // so a slow connection lowers the frame rate instead of piling up delay.
 // The server remembers what this viewer has, and sends only the tiles it lacks
 // inside the visible area. When the area changes, the waiting request is replaced.
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const viewerId = Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+const newViewerId = () => Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+let viewerId = newViewerId();
 let reqNo = 0, drawnReq = 0, epoch = 0;   // drawnReq: request whose update was drawn last
 let inflight = null;      // AbortController of the request in flight
 let inflightView = '';    // the view it was made with
@@ -330,8 +512,20 @@ async function applyUpdate(buf) {
 }
 
 async function frameLoop() {
+  let renewed = false;   // the requests of this waking already go out as a new viewer
   for (;;) {
-    if (document.hidden) { await sleep(500); continue; }   // tab in background: no traffic
+    if (document.hidden || mode === 'standby') {   // nobody looks: no picture, no traffic
+      renewed = false;
+      await new Promise(r => { resume = r; setTimeout(r, 500); });
+      continue;
+    }
+    if (mode === 'waking' && !renewed) {
+      // A new viewer gets a whole picture taken after it asked, at once even if nothing has
+      // changed: the dimmed one may be hours old.
+      renewed = true;
+      viewerId = newViewerId();
+      drawnReq = 0;
+    }
     const params = new URLSearchParams({ v: viewerId, r: ++reqNo, ack: drawnReq, q: quality });
     const vr = visibleRect();
     if (vr) params.set('view', vr.join());
@@ -348,8 +542,12 @@ async function frameLoop() {
       } else if (r.status !== 204) {
         throw new Error('HTTP ' + r.status);
       }
+      if (mode === 'standby') continue;
+      if (mode === 'waking' && renewed) { renewed = false; goLive(); }
+      setServer('ok');
     } catch (e) {
-      if (e.name === 'AbortError') continue;   // the view changed: ask again right away
+      if (e.name === 'AbortError') continue;   // the view changed or standby: look again right away
+      setServer('down');
       hint(tr('noConnection'));
       await sleep(2000);
     }

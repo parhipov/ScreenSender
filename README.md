@@ -100,6 +100,8 @@ CLAUDE.md. To do it by hand, see [Quick start](#quick-start).
 
 - **Low traffic.** The picture is split into tiles and only changed tiles are sent. When you zoom in,
   only the visible part is sent. Typing in a document costs a few KB.
+- **Standby.** A page left open and unused stops asking for the picture after 30 minutes and only
+  shows whether the server is alive. One tap brings the picture back.
 - **Fast capture.** DXGI Desktop Duplication grabs a 4K frame in about 5 ms and reports when nothing
   has changed. GDI is the fallback.
 - **Touch control.** Tap, double tap, hold for a right click, hold and drag to select text or move
@@ -217,12 +219,25 @@ prefers Russian.
 |---|---|
 | **🖥 1** | Switches the monitor: 1, 2, …, then all together. Shown only with several monitors. |
 | **🎚 Low / Normal / Sharp** | Picture quality. The browser remembers it. |
-| **Clicks** | Turns mouse input on and off, handy while you look around a zoomed picture. |
+| **Mouse icon** | Blue when on. Turns mouse input on and off, handy while you look around a zoomed picture. |
 | **⌨** | Opens the keyboard panel. |
+| **☾** | Standby now: no picture, only a check that the server is alive. |
 | **⛶** | Fullscreen. |
 | **☰** | Hides the other buttons and the status line. |
 
 The top left corner shows the capture method (DXGI or GDI), updates per second and KB/s.
+
+### Standby
+
+After 30 minutes without a mouse move, tap or key on the page, it goes into standby by itself; a note
+warns 30 seconds before, and any input on the page puts it off. **☾** does it at once.
+
+- The last picture stays, dimmed, with the server's state over it: up, screen capture hangs, or no
+  connection and since when. The page asks `/health` every 30 seconds, and every 5 after a failure.
+- A tap, a click or a key brings the picture back. That first one is not sent to the PC.
+- Coming back to the tab wakes it too, unless standby was started with **☾**.
+- The tab title shows the state (🟢 up, 🟡 capture hangs, 🔴 no connection) and the PC's address, also
+  while the tab is in the background. Browsers check less often there, and phones may stop entirely.
 
 ### Keyboard
 
