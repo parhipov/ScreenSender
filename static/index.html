@@ -25,6 +25,7 @@
     border-radius: 6px; padding: 6px 10px; font: inherit;
   }
   #bar button svg { display: block; }
+  #bar button:disabled { opacity: .5; }
   #bar button.on { background: rgba(0,120,215,.85); border-color: #3a9be8; }
   #bar.hidden button:not(#toggleBar) { display: none; }
   #bar.hidden ~ #status { display: none; }
@@ -140,6 +141,7 @@
   <button id="clicks" class="on"><svg viewBox="0 0 16 16" width="16" height="16" fill="none"
     stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><rect x="3.5" y="1" width="9" height="14" rx="4.5"/><path d="M8 4v2.5"/></svg></button>
   <button id="kbBtn">⌨</button>
+  <button id="shotBtn">📷</button>
   <button id="standbyBtn">☾</button>
   <button id="fs">⛶</button>
   <button id="toggleBar">☰</button>
@@ -165,6 +167,7 @@ const TEXT = {
     taskManager: 'Task Manager', menuKey: 'Menu', dragFailed: 'Drag not sent',
     standby: 'Standby: no picture, no traffic', checking: 'Checking the server…', serverOk: 'Standby · server is up',
     serverStuck: 'Server is up, but screen capture hangs since', serverDown: 'No connection since',
+    snapshot: 'Save a screenshot', snapshotSaved: 'Screenshot saved', snapshotFailed: 'Screenshot not taken',
     wakeHint: 'Tap or press a key to see the screen', idleNote: s => `Standby in ${s} s. Tap here to keep watching`,
   },
   ru: {
@@ -177,6 +180,7 @@ const TEXT = {
     taskManager: 'Диспетчер задач', menuKey: 'Меню', dragFailed: 'Перетаскивание не отправлено',
     standby: 'Ожидание: без картинки и трафика', checking: 'Проверка сервера…', serverOk: 'Ожидание · сервер на связи',
     serverStuck: 'Сервер отвечает, но захват экрана завис с', serverDown: 'Нет связи с',
+    snapshot: 'Сохранить снимок экрана', snapshotSaved: 'Снимок сохранён', snapshotFailed: 'Снимок не сделан',
     wakeHint: 'Нажмите, чтобы включить картинку', idleNote: s => `Ожидание через ${s} с. Нажмите здесь, чтобы смотреть дальше`,
   },
 };
@@ -575,6 +579,40 @@ monBtn.onclick = async () => {
     refreshMonitor();
   } catch {
     hint(tr('monitorFailed'));
+  }
+};
+
+// ---- snapshot: the whole shown monitor, whatever the zoom, in its own resolution and high
+// quality (not the streamed picture), as a JPEG in the browser's downloads.
+// A page cannot choose a folder there (browsers turn "/" in the name into "_"), so the common
+// prefix is what keeps the files together.
+const shotBtn = document.getElementById('shotBtn');
+shotBtn.title = tr('snapshot');
+shotBtn.setAttribute('aria-label', tr('snapshot'));
+function snapshotName(d = new Date()) {
+  const p = n => String(n).padStart(2, '0');
+  return `ScreenSender_${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+    + `_${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}.jpg`;
+}
+shotBtn.addEventListener('pointerdown', e => e.preventDefault());   // keeps the phone keyboard open
+shotBtn.onclick = async () => {
+  shotBtn.disabled = true;
+  try {
+    const r = await fetch('screenshot?full=1', { cache: 'no-store' });
+    if (r.status === 401) { location.href = 'login'; return; }  // session expired
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(await r.blob());
+    a.download = snapshotName();
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);   // the browser may still be reading it
+    hint(tr('snapshotSaved'));
+  } catch {
+    hint(tr('snapshotFailed'));
+  } finally {
+    shotBtn.disabled = false;
   }
 };
 

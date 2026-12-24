@@ -221,6 +221,7 @@ prefers Russian.
 | **🎚 Low / Normal / Sharp** | Picture quality. The browser remembers it. |
 | **Mouse icon** | Blue when on. Turns mouse input on and off, handy while you look around a zoomed picture. |
 | **⌨** | Opens the keyboard panel. |
+| **📷** | Saves the whole monitor as a JPEG in its own resolution and high quality, whatever the zoom and the picture quality. It goes to the browser's downloads folder as `ScreenSender_<date>_<time>.jpg`. |
 | **☾** | Standby now: no picture, only a check that the server is alive. |
 | **⛶** | Fullscreen. |
 | **☰** | Hides the other buttons and the status line. |
@@ -348,7 +349,7 @@ curl -b jar -H "Content-Type: application/json" -d '{"x": 0.5, "y": 0.25}' http:
 
 | Request | What it does |
 |---|---|
-| `GET /screenshot` | The shown monitor as a JPEG, scaled to `max_width`, taken after the request arrived. The pointer is not drawn; the `X-Cursor` header gives its position. On Wayland the pointer is drawn in and there is no `X-Cursor`. |
+| `GET /screenshot` | The shown monitor as a JPEG, scaled to `max_width`, taken after the request arrived. The pointer is not drawn; the `X-Cursor` header gives its position. On Wayland the pointer is drawn in and there is no `X-Cursor`. With `?full=1` it is not scaled down and comes in high quality; the file is several times larger. |
 | `POST /click` | `{"x", "y", "button": "right", "mods": ["ctrl"]}`; `button` and `mods` are optional. |
 | `POST /mouse` | `{"actions": [{"drag": "down", "x", "y"}, {"drag": "move", …}, {"drag": "up", …}]}`: a drag with the left button. |
 | `POST /scroll` | `{"x", "y", "dy", "dx"}`: wheel notches; positive `dy` scrolls up. |

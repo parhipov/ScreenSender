@@ -623,6 +623,7 @@ class Grabber(threading.Thread):
         self._waiting = 0
         self._last_request = 0.0
         self._frame = None
+        self._full = None  # the last picture before scaling to max_width, for /screenshot?full=1
         self._layout_checked = 0.0
         self._cond = threading.Condition()
         self.heartbeat = time.monotonic()
@@ -679,9 +680,9 @@ class Grabber(threading.Thread):
             self._check_layout()
         with self._cond:
             monitor, index = self.monitor, self.monitor_index
-        buf = self._grab(monitor)
+        buf, full = self._grab(monitor), None
         if buf is not None:
-            img = self._to_image(buf)
+            img, full = self._to_image(buf)
             self._update(img, self._cursor(monitor, img.width / monitor["width"]), monitor, index)
         elif self._frame is not None and self._frame.monitor is monitor:
             img = self._frame.img
@@ -689,6 +690,8 @@ class Grabber(threading.Thread):
         if self._frame is not None and self._frame.monitor is monitor:
             with self._cond:
                 self._fresh_at = started
+                if full is not None:  # otherwise nothing has changed and the last one still holds
+                    self._full = full
                 if self._waiting:
                     self._cond.notify_all()  # a new viewer or a screenshot may be waiting for exactly this
         time.sleep(max(0.0, self.interval - (time.monotonic() - started)))
@@ -740,19 +743,20 @@ class Grabber(threading.Thread):
 
     def _to_image(self, buf):
         """buf: (h, w, 4) BGRX from mss and DXGI, or (h, w, 3) RGB from grim and the framebuffer.
-        A capture whose four bytes come in another order says so in its `raw` (Wayland: RGBX)."""
+        A capture whose four bytes come in another order says so in its `raw` (Wayland: RGBX).
+        Returns the picture scaled to max_width and the full one it was made from."""
         h, w = buf.shape[:2]
         if not buf.flags.c_contiguous:
             buf = np.ascontiguousarray(buf)
         raw = getattr(self._capture, "raw", "BGRX") if buf.shape[2] == 4 else "RGB"
         # frombytes, not frombuffer: that one maps RGBX as it is, four bytes a pixel, and the
         # picture would change when the capture fills its buffer again.
-        img = Image.frombytes("RGB", (w, h), buf, "raw", raw, 0, 1)
+        img = full = Image.frombytes("RGB", (w, h), buf, "raw", raw, 0, 1)
         if self.max_width and w > self.max_width:
             # reducing_gap: an integer-factor reduce first, then the exact resize; twice as fast.
-            img = img.resize((self.max_width, round(h * self.max_width / w)), Image.BILINEAR,
-                             reducing_gap=1.0)
-        return img
+            img = full.resize((self.max_width, round(h * self.max_width / w)), Image.BILINEAR,
+                              reducing_gap=1.0)
+        return img, full
 
     def _cursor(self, monitor, scale):
         # Sent as coordinates and drawn by the page, so a moving pointer costs no picture data.
@@ -858,7 +862,7 @@ class Grabber(threading.Thread):
                 self._last_request = time.monotonic()
 
     def snapshot(self, timeout=LONG_POLL):
-        """The picture from a capture pass that began after this call; None on timeout.
+        """(frame, full-size picture) from a capture pass that began after this call; None on timeout.
 
         Waiting here wakes the capture loop the way a waiting viewer does.
         """
@@ -867,7 +871,7 @@ class Grabber(threading.Thread):
             self._last_request = asked = time.monotonic()
             try:
                 if self._cond.wait_for(lambda: self._fresh_at >= asked, timeout=timeout):
-                    return self._frame
+                    return self._frame, self._full
                 return None
             finally:
                 self._waiting -= 1
@@ -1093,6 +1097,7 @@ def frame():
 
 
 SCREENSHOT_QUALITY = 85  # small text stays readable; a PNG would be several times larger
+FULL_SCREENSHOT_QUALITY = 95  # a picture to keep: no visible loss
 
 
 @app.get("/screenshot")
@@ -1102,15 +1107,23 @@ def screenshot():
     Scaled to max_width like the page's picture; /click and the other input endpoints take
     0..1 coordinates, so a point (x, y) of this picture is sent as x / width, y / height.
     The pointer is not drawn in; X-Cursor gives its position in picture pixels.
+    full=1 (the page's snapshot button): the monitor's own resolution, in high quality.
     """
-    frame = grabber.snapshot()
-    if frame is None:
+    snap = grabber.snapshot()
+    if snap is None:
         return jsonify(error="no picture from the capture loop"), 503
+    frame, img = snap
     buf = io.BytesIO()
-    frame.img.save(buf, "JPEG", quality=SCREENSHOT_QUALITY)
+    scale = 1.0
+    if request.args.get("full") == "1":
+        scale = img.width / frame.img.width
+        # subsampling=0: colour at full resolution too, or thin coloured text gets fringes.
+        img.save(buf, "JPEG", quality=FULL_SCREENSHOT_QUALITY, subsampling=0)
+    else:
+        frame.img.save(buf, "JPEG", quality=SCREENSHOT_QUALITY)
     headers = {"Cache-Control": "no-store", "X-Monitor": str(frame.monitor_index)}
     if frame.cursor:
-        headers["X-Cursor"] = f"{frame.cursor[0]},{frame.cursor[1]}"
+        headers["X-Cursor"] = f"{round(frame.cursor[0] * scale)},{round(frame.cursor[1] * scale)}"
     return Response(buf.getvalue(), mimetype="image/jpeg", headers=headers)
 
 
